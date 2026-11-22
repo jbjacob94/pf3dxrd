@@ -6,6 +6,7 @@ import inspect, re
 from matplotlib_scalebar.scalebar import ScaleBar
 from mpl_toolkits.axes_grid1.inset_locator import inset_axes
 import matplotlib.cm as cm, matplotlib.colors as mcolors
+from matplotlib.collections import LineCollection
 
 import scipy.ndimage as ndi
 import skimage.transform, skimage.morphology
@@ -66,11 +67,10 @@ class Pixelmap:
             raise ValueError('phase not in self.phases')
         return self.phase_ids == self.phases.get(phase).phase_id
 
-    def as_grid(self):
+    def as_grid(self, match_tensor_map=False):
         """
         Reshape all flat (N, ...) ndarray attributes into grid form
-        using self.grid_shape.
-        Returns full copy of xmap with reshaped arrays
+        Returns full copy of xadd_stressmap with reshaped arrays
         """
         grid_shape = self.grid.shape
         N = np.prod(grid_shape)
@@ -84,18 +84,31 @@ class Pixelmap:
                     reshaped_val = val.reshape((*grid_shape,
                                                 *val.shape[1:])
                                               )
-                    rotated_val = np.flip(reshaped_val, axis=(0, 1))
-                    setattr(target, name, rotated_val)
+                    if match_tensor_map:
+                        reshaped_val = np.flip(reshaped_val, axis=(0, 1))
+                    setattr(target, name, reshaped_val)
         return target
 
+    def flatten(self):
+        """ Reshape griddified pixelmap (nx,ny) into flat arrays. needed for plotting """
+        def flatten_xy(a):
+            return a.reshape(a.shape[0] * a.shape[1], *a.shape[2:])
+        assert self.xi.shape == self.grid.shape, 'xmap has the wrong shape. are you sure it is in grid mode?'
+
+        for name in self.titles():
+            val = self.get(name)
+            val_flat = flatten_xy(val)
+            setattr(self,name,val_flat)
+
+
     def to_tensor_map(self):
-        """ export xmap data columnbs to ImageD11.sinograms.tensor_map"""
+        """ export xmap data columns to ImageD11.sinograms.tensor_map"""
         # export phases
         phase_dict = self.phases.as_dict()
         phase_dict_tmap = {cs.phase_id:cs.to_ImageD11_unitcell() for cs in phase_dict.values()}
 
         # get xmap as a grid
-        xmap_g = self.as_grid()
+        xmap_g = self.as_grid(match_tensor_map=True)
         isnan = np.isnan(np.linalg.det(xmap_g.U))
         xmap_g.phase_ids[isnan] = -1
         
@@ -104,6 +117,14 @@ class Pixelmap:
         tmap.get_ipf_maps()
         del xmap_g
         return tmap
+
+    # dependent properties: not saved, recomputed on the fly when needed
+    # UB, U, B, metric_tensor (mt), unitcell, dzero_unitcell
+    
+    
+    
+    # strain / stress properties: see pf3dxrd.stress 
+    #strain_lab, strain_xtal
         
     
     # subclasses
@@ -545,7 +566,8 @@ class Pixelmap:
         
         # masks for pixel selection
         pm = np.any([self.get_phase_mask(pname), self.get_phase_mask('notIndexed')], axis=0) # phase mask. 
-        isUBI = np.asarray( [np.trace(ubi) != -3 for ubi in self.UBI] )   # mask for pixels that have a consistent unit cell matrix assigned
+        isUBI = ~np.isnan(np.trace(self.UBI, axis1=1, axis2=2))   # mask for pixels that have a consistent unit cell matrix assigned
+        #isUBI = np.asarray( [np.trace(ubi) != -3 for ubi in self.UBI] )   
       
         # list of unique grain_ids for the selected phase
         gid_u = np.unique(self.grain_ids[pm]).astype(np.int16)  
@@ -584,6 +606,7 @@ class Pixelmap:
             # compute mean ubi and create new grain
             try:
                 UBI_g = np.linalg.inv(U_g.dot(B_med))[0]
+                UBI_g = fixhandedness(UBI_g)
             except np.linalg.LinAlgError as e:
                 print(f'grain_ids:{i}: {e}')
                 self.grain_ids[gm] = -1  # reset grain_ids in xmap
@@ -860,17 +883,19 @@ class Pixelmap:
     
         # add newarray to pixelmap
         self.add_data(newarray, prop_name)
-            
-            
+
                   
-    def plot(self, prop, phase=None, label = None, dim=0, save=False, hide_cbar=False, autoscale=False, hist_tails_cut = [2,98],
-             smooth=False, mf_size=1, show_gb=False, gb_res_fact = 1, gb_color='k', out=False, **kwargs):
+    def plot(self, prop, alpha_scale=None, bad_px_mask = None, phase=None, label=None, dim=0,
+             autoscale=False, hist_tails_cut = [2,98], smooth=False, mf_size=1,
+             show_gb=False, gb_res_fact = 1, gb_color='k', bad_px_color='grey',
+             save=False, hide_cbar=False, out=False, ax=None, figsize=None, **kwargs):
         """ Plot colormap of data in column datacolname using pcolormesh
         
         Args:
         --------
         prop             : str or lambda func. property to plot. Either data column in pixelmap (str), or function of one or multiple columns (labda func)
                          e.g. prop = 'Npks'  (str) ; prop = lambda xmap: xmap.Npks (func)
+        alpha_scale      : optional – defines alpha layer transparency. str or lambda func refering to pixelmap columns. must be a scalar property from 0 to 1. default: None (no transparency)
         dim (int)        : for ndarray of shape (nx*ny,M), M>1, dimension M of the data array to plot
         phase (str)      : select phase to plot. If none, use the full map. required to show grain boundaries
         label (str)      : property label. default is prop (str)
@@ -883,26 +908,30 @@ class Pixelmap:
         out (bool)       : return figure as output (default is False)
         autoscale (bool) : automatically adjust color scale to distribution (default is False)
         hist_tails_cut   : percentile thresholds ([low,up]) to cut distribution (for autoscale). Default is [2,98]
-        kwargs (dict)    : keyword arguments passed to matplotlib"""
-        
+        kwargs (dict)    : keyword arguments passed to matplotlib
+        ax (matplotlib Axes) : draw into this existing axes instead of creating a new figure.
+                            Used internally by plot_all_maps() to combine several pixelmaps.
+                            When provided, `save` is ignored (save the combined figure instead).
+        """
         # xmap grid
         nx, ny = self.grid.nx, self.grid.ny
         xb, yb = self.grid.xbins, self.grid.ybins
         
-        # select data to plot
+        # define data to plot
         if callable(prop):
-            data = prop(self)
+            data = prop(self).copy()
             if label is None:
                 label = get_lambda_expression(prop)
         else:
-            data = self.get(prop)
+            data = self.get(prop).copy()
             if label is None:
                 label = prop
-        
+
+        # phase selection + bad px mask
         if phase is not None:
-            mask = self.get_phase_mask(phase)
+            pm = self.get_phase_mask(phase)
             default_val = data[self.phase_ids==-1][0]
-            data[~mask] = default_val
+            data[~pm] = default_val
 
         # reshape
         if len(data.shape) == 1:
@@ -911,50 +940,87 @@ class Pixelmap:
         else:
             data2D = data[:,dim].reshape(nx,ny)
             title = f'{label}_{dim}'
-        
+        #smooth
         if smooth:
             data2D = ndi.median_filter(data2D, size=mf_size)
+        # define alpha (transparency)
+        if callable(alpha_scale):
+            alpha2D = alpha_scale(self).reshape(nx,ny)
+        elif alpha_scale is not None:
+            alpha2D = self.get(alpha_scale).reshape(nx,nx)
+
+        # define mask for bad px
+        if bad_px_mask is not None:
+            if callable(bad_px_mask):
+                bad_px_mask = bad_px_mask(self)
+            if phase is not None:
+                bad_px_mask[~pm] = 0
+            bad2D = bad_px_mask.reshape(nx,ny)
         
         # plot
-        fig = pl.figure(figsize=(6,6))
-        ax = fig.add_subplot(111, aspect ='equal')
-        ax.set_axis_off()
-        
-        if autoscale:
-            m = np.all([data!=0, data!=-1, data!=float('inf')], axis=0)
-            low, up = np.percentile(data[m], hist_tails_cut)
-            im = ax.pcolormesh(xb, yb, data2D, vmin=low, vmax=up, rasterized=True, **kwargs)
+        ###########
+        standalone = ax is None
+        if standalone:
+            fig = pl.figure(figsize=figsize or (8, 8))
+            ax = fig.add_subplot(111, aspect='equal')
+            ax.set_axis_off()
         else:
-            im = ax.pcolormesh(xb, yb, data2D, rasterized=True, **kwargs)
-        
-        # add grain boundaries to plot 
+            fig = ax.figure
+            ax.set_axis_off()
+
+        # scaling cmap
+        if autoscale:
+            m = np.all([data != 0, data != -1, data != float('inf')], axis=0)
+            low, up = np.percentile(data[m], hist_tails_cut)
+        else:
+            low, up = kwargs.get('vmin'), kwargs.get('vmax')
+
+        plot_kwargs = {k: v for k, v in kwargs.items() if k not in ('vmin', 'vmax')} # exclude vmin/vmax to avoid TypeError
+       
+        # pcolormesh plot
+        if alpha_scale is not None:
+            rgba, cmap, norm = data_to_rgba(data2D, alpha=alpha2D, vmin=low, vmax=up, **plot_kwargs)
+            clean_kwargs = {k: v for k, v in plot_kwargs.items() if k not in ('cmap', 'norm')}
+            im = ax.pcolormesh(xb, yb, np.rot90(rgba,2), rasterized=True, **clean_kwargs)
+            mappable = pl.cm.ScalarMappable(norm=norm, cmap=cmap)
+        else:
+            im = ax.pcolormesh(xb, yb, np.rot90(data2D,2), vmin=low, vmax=up, rasterized=True, **plot_kwargs)  # rot 19=80° to match Tensormap orientation 
+            mappable = im
+        # add bad px mask
+        if bad_px_mask is not None:
+            ax.pcolormesh(xb, yb, np.rot90(bad2D,2), rasterized=True, cmap=mcolors.ListedColormap(['none',bad_px_color]))
+        # add grain boundaries
         if show_gb:
             assert phase is not None, "you need to select a phase to show grain boundaries"
             self.add_grain_boundaries(phase, ax=ax, resolution_factor=gb_res_fact, gb_color=gb_color)
         
-        ax.set_title(title)
+        ax.set_title(title if standalone else f"{self.dsname}\n{title}")
         ax.add_artist(self.grid.scalebar())
+            
+        if standalone:
+            fig.suptitle(self.dsname, y=.9)
         
         # colorbar
-        fig.suptitle(self.h5name.split('/')[-1].split('.h')[0], y=.9)
-        if 'phase_id' in label:
-            cbar = pl.colorbar(im, ax=ax, orientation='vertical', pad=0.08, shrink=0.7, ticks = self.phases.pids)
-            cbar.ax.set_yticklabels(self.phases.pnames)
-            cbar.ax.set_rasterized(True)
-        else:
-            cbar = pl.colorbar(im, ax=ax, orientation='vertical', pad=0.08, shrink=0.7, label=label)
-            cbar.ax.set_rasterized(True)
-            try:
-                cbar.formatter.set_powerlimits((-1, 1)) 
-            except:  # cbar formatter does not work when LogNOrm is used 
-                pass
+        if not hide_cbar:
+            if label is not None and 'phase_id' in label:
+                cbar = pl.colorbar(mappable, ax=ax, orientation='vertical', pad=0.08, shrink=0.7, ticks=self.phases.pids)
+                cbar.ax.set_yticklabels(self.phases.pnames)
+                cbar.ax.set_rasterized(True)
+            else:
+                cbar = pl.colorbar(mappable, ax=ax, orientation='vertical', pad=0.08, shrink=0.7, label=label)
+                cbar.ax.set_rasterized(True)
+                try:
+                        cbar.formatter.set_powerlimits((-1, 1))
+                except:
+                    pass
+            fig.cbar=cbar
                 
-        if hide_cbar:
-            fig.suptitle(self.h5name.split('/')[-1].split('.h')[0], y=1.)
-        if save:
+        if standalone:
+            fig.suptitle(self.dsname, y=1.)
+        if save and standalone:
             self.saveplot(fig, title)
         if out:
-            return fig
+            return fig, ax, mappable
             
             
             
@@ -984,7 +1050,7 @@ class Pixelmap:
         data_array = self.get(datacolname)
         
         if phase is not None:
-            mask = self.get_phase_mask(phase)
+            mask = self.get_phase_mask(phase).copy()
             data_array[~mask] = np.inf
         
         # figures layout
@@ -1092,7 +1158,7 @@ class Pixelmap:
             return fig
             
 
-    def get_ipf_orientations(self, phase, datacolname='U', ipf_directions = [(0,0,1)], ellipsoid=False, smooth = False, smooth_kernel_size = 3, smooth_threshold = 10):
+    def get_ipf_orientations(self, phase, datacolname='U', ipf_directions = [(0,0,1)], ellipsoid=False, smooth = False, smooth_kernel_size = 3, smooth_threshold = 90):
         """get IPF maps in selected sample directions, entered as a list of (x,y,z) tuples. Returns dictionnary of rgb maps for each direction.
         If ipf_direction is set to 'xyz' (str), returns ipf colors in orthogonal xyz sample basis."""
 
@@ -1142,7 +1208,7 @@ class Pixelmap:
         return rgb_maps
     
     
-    def plot_ipf_orientation(self, phase, datacolname='U', ipf_directions = [(0,0,1)], ellipsoid = False, show_color_key = True,
+    def plot_ipf_orientation(self, phase, datacolname='U', alpha_scale=None, ipf_directions = [(0,0,1)], ellipsoid = False, show_color_key = True,
                              smooth=False, smooth_kernel_size = 3, smooth_threshold = 10,
                              show_gb=False, gb_res_fact=1, gb_color='w', save=False, hide_cbar=False, out=False, **kwargs):
         
@@ -1154,10 +1220,12 @@ class Pixelmap:
         datacolname (str)    : name of orientation data array. Default is 'U'. Must be a ndarray with shape (N,3)
         ipf_directions (array) : direction for the ipf colorkey in the laboratory reference frame.
                          must be a 3x1 vector [x,y,z]. Default: z-vector [0,0,1]
+        alpha_scale    : optional – defines alpha layer transparency. str or lambda func refering to pixelmap columns.
+                        must be a scalar property from 0 to 1. default: None (no transparency)
         smooth (bool)  : apply orientation smoothing before computing rgb colors
         smooth_kernel_size, smooth_threshold : see orientation.local_orientation_smooth_orix
         ellipsoid (bool) : set symmetry to one of a triaxial ellipsoid (orthorombic, mmm).
-                           For ipf color map of strain-stress principal components orientation
+                           For ipf color map of strain-stress eigvecs orientation
         show_color_key (bool): plot ipf color key is separate figure. default is True
         show_gb (bool)   : overlap grain boundaries. default is False. 
         gb_res_fact / gb_color: controls grain boundaries aspect. see self.add_grain_boundaries
@@ -1182,27 +1250,40 @@ class Pixelmap:
         # get rgb maps
         rgb_maps = self.get_ipf_orientations(phase, datacolname, ipf_directions, ellipsoid, smooth, smooth_kernel_size, smooth_threshold)
 
+        if alpha_scale is None:
+            alpha = np.ones(self.xyi.shape)
+        elif callable(alpha_scale):
+            alpha = alpha_scale(self)
+        else :
+            alpha = self.get(alpha_scale)
+
         # Figure ---- Layout: max 3 columns ----
         n_maps = len(rgb_maps)
         n_cols = min(3, n_maps)
         n_rows = np.ceil( (n_maps)/n_cols).astype(int)
 
         fig, axes = pl.subplots(n_rows, n_cols, figsize=(5*n_cols,5*n_rows))
+        #fig.patch.set_facecolor("black")
         if n_maps == 1:
             axes = np.array([axes])
             
-        axes = axes.ravel()
-        for ax in axes:
-            ax.set_axis_off()
+        axes = axes.ravel()            
 
         for ax, (ipfdir, rgb) in zip(axes, rgb_maps.items()):
+            ax.tick_params(left=False,bottom=False,labelleft=False,labelbottom=False)
+            ax.set_facecolor("black")
 
             rgb = np.asarray(rgb)
             # Normalize if RGB is 0–255
             if rgb.dtype != float or rgb.max() > 1.0:
                 rgb = rgb.astype(float) / 255.0
 
-            im = ax.pcolormesh(xb, yb, rgb.reshape(nx,ny,3), rasterized=True, **kwargs)
+            rgba = np.column_stack((rgb,alpha))
+            rgba[..., 3] = np.clip(alpha, 0, 1)
+
+            im = ax.pcolormesh(xb, yb, np.rot90(rgba.reshape(nx,ny,4),2),
+                               edgecolors='none',rasterized=True,
+                               **kwargs)
             ax.set_aspect("equal")
             ax.set_title(f"{phase} IPF {str(ipfdir)}")
             
@@ -1225,11 +1306,10 @@ class Pixelmap:
         if save:
             self.saveplot(fig, f'{phase}_ipf_maps')
             if show_color_key:
-                fname = os.path.basename(self.h5name).replace('.h5', f'{phase}_ipfkey.svg')
+                fname = os.path.basename(self.h5name).replace('.h5', f'_{phase}_ipfkey.svg')
                 fig_key.savefig(fname)
         if out:
             return fig
-            
 
     def saveplot(self, fig, title):
         """ save xmap plot to default location within the dataset directory """
@@ -1277,8 +1357,8 @@ class Pixelmap:
         gb2D_skel = skimage.morphology.skeletonize(gb2D_resized)
         
         # define resized grid for the resized grain boundary mask
-        xgb = np.linspace(xb.min()-1, xb.max(),gb2D_skel.shape[0])
-        ygb = np.linspace(yb.min()-1, yb.max(),gb2D_skel.shape[1])
+        xgb = np.linspace(xb.min()+1, xb.max(),gb2D_skel.shape[0])
+        ygb = np.linspace(yb.min()+1, yb.max(),gb2D_skel.shape[1])
         
         # colormap for grain boundaries
         kwargs['vmin'] = 0.1
@@ -1286,7 +1366,7 @@ class Pixelmap:
             cmap = mcolors.ListedColormap([gb_color])
             cmap.set_under('none')
             kwargs['cmap'] = cmap
-        ax.pcolormesh(xgb, ygb, gb2D_skel, rasterized=True, **kwargs)
+        ax.pcolormesh(xgb, ygb, np.rot90(gb2D_skel,2), rasterized=True, **kwargs)
             
             
     def save_to_hdf5(self, h5name=None, save_mode='minimal',  save_mode_grains_dict = 'minimal', debug=0):
@@ -1380,6 +1460,27 @@ def get_lambda_expression(func):
             return expression
     return None
 
+
+def data_to_rgba(data, alpha=None, vmin=None, vmax=None, **kwargs):
+    """Map 2D data to RGBA using cmap/norm from kwargs (falls back to vmin/vmax)."""
+    cmap = pl.get_cmap(kwargs.get("cmap", "viridis"))
+    norm = kwargs.get("norm") or mcolors.Normalize(vmin=vmin, vmax=vmax)
+    rgba = cmap(norm(np.asarray(data)))
+    if alpha is not None:
+        rgba[..., 3] = np.clip(alpha, 0, 1)
+    return rgba, cmap, norm
+
+def fixhandedness(ubi):
+    """ fix left-handed axis system when adding averaged grain ubi from map """
+    try:
+        np.linalg.det(ubi)
+        if np.linalg.det(ubi) < 0:
+            ubi[-1] = -ubi[-1]
+        assert np.linalg.det( ubi ) > 0
+        return ubi
+    except:
+        return ubi
+        
 
 # Save / load functions
 ##########################    
@@ -1570,7 +1671,7 @@ def create_from_dataset(ds, h5name = None, pixel_unit=None):
         xmap.grid.pixel_size = ds.ystep
         xmap.grid.pixel_unit = pixel_unit
     
-    elif 'frelon' in ds.detector:
+    elif ds.dtymotor == 'diffty':
         xmap.grid.pixel_size = ds.ystep * 1000
         xmap.grid.pixel_unit = 'µm'
     else:
