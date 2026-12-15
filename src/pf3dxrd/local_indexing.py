@@ -267,6 +267,8 @@ def prepare_bash_script(pksfile, xmapfile, dsfile, parfile, pname,
     dsname      = _dsname(dsfile)
     script_path = os.path.join(sdir, '{}_local_indexing_{}.sh'.format(dsname, pname))
  
+    this_script = os.path.abspath(__file__)
+ 
     py_args = [
         '-pksfile  {}'.format(pksfile),
         '-xmapfile {}'.format(xmapfile),
@@ -307,7 +309,7 @@ def prepare_bash_script(pksfile, xmapfile, dsfile, parfile, pname,
         'echo "------------------------------------------------------------"\n'
         '\n'
         '# ── run pipeline ─────────────────────────────────────────────\n'
-        '"{python}" -c "from pf3dxrd.local_indexing import cli; cli()" \\\n'
+        '"{python}" {script} \\\n'
         '    {py_args}\n'
         '\n'
         'echo "------------------------------------------------------------"\n'
@@ -322,6 +324,7 @@ def prepare_bash_script(pksfile, xmapfile, dsfile, parfile, pname,
         partition = opts.slurm_partition,
         sdir      = sdir,
         dsfile    = dsfile,
+        script    = this_script,
         python    = sys.executable,
         code_path = _code_path(),
         py_args   = py_args_str,
@@ -1026,8 +1029,7 @@ parser.add_argument('-usecluster',
                     required=False, default=False, type=_parse_bool)
 
 
-def cli():
-    """Command line entry point: run local indexing, or submit it to SLURM with -usecluster True."""
+if __name__ == "__main__":
     args = parser.parse_args() 
     # load options now so slurm parameters are available for both paths
     if args.indexing_pars and os.path.exists(args.indexing_pars):
@@ -1059,7 +1061,3 @@ def cli():
             main()
  
         print("\n[LOG] Completed. Full log saved to {}\n".format(logfile))
-
-
-if __name__ == "__main__":
-    cli()

@@ -39,9 +39,6 @@ notebooks = [
   "uvw",
 ]
 
-[project.scripts]
-pf3dxrd-local-indexing = "pf3dxrd.local_indexing:cli"
-
 [project.urls]
 Homepage = "https://github.com/jbjacob94/pf3dxrd/"
 Documentation = "https://github.com/jbjacob94/pf3dxrd/blob/master/README.md"
