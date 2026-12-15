@@ -1,3 +1,11 @@
+"""
+Crystal structure (CS) class: phase information loaded from a cif file.
+
+Wraps diffpy.structure, Dans_Diffraction and orix to give, for one phase, the
+unit cell, space group, orix Phase, simulated powder pattern, strongest
+diffraction peaks and elastic constants used by the rest of pf3dxrd.
+"""
+
 import os
 import numpy as np, pylab as pl
 import scipy.spatial, scipy.signal
@@ -13,13 +21,22 @@ import ImageD11.unitcell
 
 
 class CS:
-    """ 
-    class to store crystal structure information imported from cif files. Wrapper built upon modules
-    diffpy.structure ( https://www.diffpy.org/diffpy.structure/),
-    orix (https://orix.readthedocs.io/en/stable/) and 
-    Dans_diffraction ( https://pypi.org/project/Dans-Diffraction/1.5.0/).
-    
-    Data import from the cif file relies on diffpy.strucure and Dans_diffraction modules.
+    """
+    Crystal structure of one phase, loaded from a cif file.
+
+    Built on diffpy.structure (https://www.diffpy.org/diffpy.structure/),
+    orix (https://orix.readthedocs.io/en/stable/) and Dans_Diffraction
+    (https://pypi.org/project/Dans-Diffraction/).
+
+    Parameters
+    ----------
+    name : str
+        Phase name.
+    pid : int, optional
+        Phase id, unique to the phase (used as phase label in pixelmap and in
+        ImageD11 columnfiles). -1 (default) means no phase.
+    cif_path : str, optional
+        Path to the cif file. If given, structure data are loaded from it.
     """
     
     def __init__(self, name, pid=-1, cif_path=None):
@@ -50,18 +67,32 @@ class CS:
     
     
     def get(self,prop):
+        """Return attribute `prop`."""
         return self.__getattribute__(prop)
     
     
     def copy(self):
+        """Return a deep copy of the CS."""
         return copy.deepcopy(self)
 
     def to_ImageD11_unitcell(self):
+        """Return an ImageD11.unitcell.unitcell built from the cell and space group number."""
         return ImageD11.unitcell.unitcell(self.cell, self.spg_no, name=self.name)
     
     
     class ElasticConstants:
-        """ sub-class to store elastic constants for the stiffness tensor Cij """
+        """
+        Elastic constants cij of the stiffness tensor (Voigt notation).
+
+        Parameters
+        ----------
+        symmetry : str
+            Crystal symmetry, as used by ImageD11.stress.EpsSigSolver.
+        unitcell : array_like
+            Unit cell [a, b, c, alpha, beta, gamma].
+        c11 ... c66 : float, optional
+            Independent elastic constants. Leave the others as None.
+        """
         def __init__(self,
                      symmetry = None,
                      unitcell = None,
@@ -97,10 +128,11 @@ class CS:
             
         
         def get(self,attr):
+            """Return attribute `attr`."""
             return self.__getattribute__(attr)
         
         def as_dict(self):
-            """ return all elastic constants as a dict """
+            """Return the elastic constants that are set (not None) as a dict {name: value}."""
             return {cij:self.get(cij) for cij in dir(self) if cij.startswith('c') and self.get(cij) is not None}
         
         
@@ -116,6 +148,16 @@ class CS:
                              c55=None,c56=None,
                              c66=None):
         
+        """
+        Store elastic constants in `self.elastic_pars` (a CS.ElasticConstants).
+
+        Parameters
+        ----------
+        symmetry : str
+            Crystal symmetry, as used by ImageD11.stress.EpsSigSolver.
+        c11 ... c66 : float, optional
+            Independent elastic constants. Leave the others as None.
+        """
         self.elastic_pars = self.ElasticConstants(symmetry = symmetry,
                                                   unitcell = self.cell,
                                                   c11=c11,c12=c12,c13=c13,c14=c14,c15=c15,c16=c16,
@@ -128,19 +170,26 @@ class CS:
     
     
     def add_data_from_cif(self, cif_path):
-        """ 
-        Import crystal structure information from cif file and extract different properties.
-        
-        Following attributes added to CS / updated:
-        ---------------
-        cif_path (str) : path to the cif file
-        str_dans       : dif.Crystal object (from Dans_diffraction)
-        str_diffpy     : diffpy.structure object
-        orix_phase     : orix.Phase object
-        spg (str)      : name of space group
-        spg_no (int)   : space group number 
-        lattice type (str) : type of Bravais lattice (P,I,F,R, etc.)   
-        cell (array)   : unit cell array [a,b,c,alpha,beta,gamma]
+        """
+        Load structure data from a cif file.
+
+        Parameters
+        ----------
+        cif_path : str
+            Path to the cif file.
+
+        Notes
+        -----
+        Sets or updates the attributes:
+
+        - cif_path : path to the cif file
+        - str_dans : Dans_Diffraction Crystal
+        - str_diffpy : diffpy.structure Structure
+        - orix_phase : orix Phase
+        - spg : space group name
+        - spg_no : space group number
+        - lattice_type : Bravais lattice letter (P, I, F, R, ...)
+        - cell : unit cell [a, b, c, alpha, beta, gamma]
         """
         
         assert os.path.exists(cif_path), 'incorrect path for crystal structure file'
@@ -168,8 +217,13 @@ class CS:
    
     def to_EpsSigSolver(self):
         """
-        creates strain stress solver (from ImageD11.stress) using unitcell and elastic constants in self.elastic_pars
-        See also: ImageD11.stress.EpsSigsolver
+        Return a strain / stress solver for this phase.
+
+        Uses the unit cell and the elastic constants in `self.elastic_pars`.
+
+        Returns
+        -------
+        ImageD11.stress.EpsSigSolver
         """
         
         assert 'elastic_pars' in dir(self), 'No elastic constants found in CS!'
@@ -188,10 +242,15 @@ class CS:
 
     
     def get_ipfkey(self, direction = ovec.Vector3d.zvector()):
-        """ 
-        get inverse pole figure color key from crystal point group (using orix)
-        
-        See also: https://orix.readthedocs.io/en/stable/tutorials/inverse_pole_figures.html
+        """
+        Set `self.ipfkey`, the inverse pole figure colour key of the phase point group.
+
+        Parameters
+        ----------
+        direction : orix.vector.Vector3d
+            Sample direction for the IPF colours. Default z.
+
+        See https://orix.readthedocs.io/en/stable/tutorials/inverse_pole_figures.html
         """
         self.ipfkey = opl.IPFColorKeyTSL(self.orix_phase.point_group, direction = direction)
         
@@ -199,20 +258,21 @@ class CS:
         
     def compute_powder_spec(self, wl, min_tth=0, max_tth=25, doplot=False):
         """
-        simulate powder diffraction spectrum I(two-theta) from cif data (using Dans_dif module). 
-        
-        Args:
-        -------
-        wl : X-ray wavelength (Angstrom)
-        min_tth, max_tth : two-theta range over which spectrum is computed
-        doplot (bool) : plot the powder spectrum
-        
-        New attributes: 
-        -----------------------
-        powder_spec (list) : [two-theta, Intensity].
-        Intensity is normalized to [0,1], where 1 is the intensity of the strongest diffraction peak
-        
-        See also: Dans_diffraction.Scatter
+        Simulate the X-ray powder pattern I(two-theta) with Dans_Diffraction.
+
+        Parameters
+        ----------
+        wl : float
+            X-ray wavelength (Angstrom).
+        min_tth, max_tth : float
+            Two-theta range (deg).
+        doplot : bool
+            Plot the pattern.
+
+        Notes
+        -----
+        Sets `self.powder_spec` = [tth, intensity], with intensity normalised to 1
+        for the strongest peak.
         """
     
         E_kev = X_ray_energy(wl)
@@ -234,17 +294,26 @@ class CS:
 
     
     def find_strongest_peaks(self, Imin=0.1, Nmax=30, prominence = 0.1, doplot=False):
-        """ 
-        Do peaksearch on powder spectrum (simulated with Dans_diffraction) and return the N-strongest peaks
-        sorted by decreasing intensity. 
-        
-        Args:
-        ---------
-        Imin       : Minimum intensity threshold to consider a local maximum as a peak
-        prominence : Minimum prominence to consider a local maximum as a peak
-        Nmax       : If the result of peaksearch contains more than Nmax peak, keep only the Nmax strongest
-        
-        See also: scipy.signal.find_peaks
+        """
+        Find the strongest peaks in the simulated powder pattern.
+
+        Runs scipy.signal.find_peaks on `self.powder_spec` (see
+        compute_powder_spec) and keeps peaks sorted by decreasing intensity.
+
+        Parameters
+        ----------
+        Imin : float
+            Minimum normalised intensity of a peak.
+        Nmax : int
+            Maximum number of peaks kept.
+        prominence : float
+            Minimum peak prominence.
+        doplot : bool
+            Plot the pattern with the selected peaks.
+
+        Notes
+        -----
+        Sets `self.strong_peaks` = [tth_list, intensity_list].
         """
         
         try:
@@ -282,15 +351,21 @@ class CS:
 
 def load_CS_from_cif(cif_path, name='', pid = -1):
     """
-    create a CS object directly from a cif file
-    
-    Args:
-    --------
-    cif_path (str) : path to cif file
-    name (str)     : phase name
-    pid (int)      : phase id. integer label unique to the phase 
-                     (useful for defining phase_ids in pixelmap and ImageD11.columnfile)
-    
+    Create a CS from a cif file.
+
+    Parameters
+    ----------
+    cif_path : str
+        Path to the cif file.
+    name : str
+        Phase name. If empty, the name in the cif file is used.
+    pid : int
+        Phase id, unique to the phase (used as phase label in pixelmap and in
+        ImageD11 columnfiles).
+
+    Returns
+    -------
+    CS
     """
     cs = CS(name, pid, cif_path)
     
@@ -305,7 +380,7 @@ def load_CS_from_cif(cif_path, name='', pid = -1):
 
 
 def cif_to_str(file_path):
-    """ Reads a cif file line by line and returns the content as a string """
+    """Return the content of a cif file as a string, or None if the file is not found."""
     try:
         with open(file_path, 'r') as file:
             cif_str = file.read()
@@ -317,7 +392,7 @@ def cif_to_str(file_path):
 
 
 def str_to_cif(file_content, output_file_path):
-    """ Writes a cif string to a file, respecting line breaks. """
+    """Write a cif string to `output_file_path`."""
     try:
         with open(output_file_path, 'w') as output_file:
             output_file.write(file_content)
@@ -328,7 +403,7 @@ def str_to_cif(file_content, output_file_path):
 
     
 def cif_to_list(file_path):
-    """ Reads a cif file line by line and returns the content as a list of strings. """
+    """Return the lines of a cif file as a list of strings."""
     file_text_list = []
     try:
         with open(file_path, 'r') as file:
@@ -342,7 +417,7 @@ def cif_to_list(file_path):
 
 
 def list_to_cif(file_text_list, output_file_path):
-    """ Writes a list of strings (representing a cif file) to a file, with each string representing a line. """
+    """Write a list of strings (lines of a cif file) to `output_file_path`."""
     try:
         with open(output_file_path, 'w') as output_file:
             for line in file_text_list:
@@ -353,7 +428,7 @@ def list_to_cif(file_text_list, output_file_path):
 
 
 def X_ray_energy(wl):
-    """ return x-ray energy (kev) from wavelength """
+    """Return the X-ray energy (keV) for wavelength `wl` (Angstrom)."""
     E_kev = 6.62607015e-34*2.99792e8/(wl*1e-10) / 1.60218e-19 / 1e3
     return E_kev
 

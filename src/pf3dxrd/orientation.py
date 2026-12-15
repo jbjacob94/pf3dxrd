@@ -1,3 +1,11 @@
+"""
+Crystal orientation tools for pixel maps.
+
+Grain segmentation from a misorientation threshold, kernel average
+misorientation (KAM), orientation smoothing and grain reference orientation
+deviation (GROD).
+"""
+
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
 from tqdm import tqdm
@@ -14,29 +22,35 @@ from orix import quaternion as oq
 
 
 
-""" 
-crystal orientation module. Grain boundary mapping based on misorientation threshold + misorientation analysis:
-Intra-granular misorientation, Kernel Averaged misorientation (KAM)
-"""
 
 
 def segment_grains(xmap, pname, Ucol='U', threshold_deg=10, min_grain_size=3):
     """
-    Segment grains from a pixel orientation map using misorientation threshold.
-    Similar conceptually to MTEX's calcGrains.
+    Segment grains in a pixel orientation map with a misorientation threshold.
+
+    Similar in concept to MTEX calcGrains.
 
     Parameters
-    -----------
-    xmap : Pixelmap oject with pixel orientations
-    pname (str) : Phase name
-    Ucol (str)  : Key for pixel orientation array in xmap (default = 'U')
-    threshold_deg : Misorientation threshold (in degree) for grain boudary identification
-    min_grain_size (int) : Minimum grain size in pixels. Grains smaller than this are reset as unlabeled
+    ----------
+    xmap : pixelmap.Pixelmap
+        Pixel map with pixel orientations.
+    pname : str
+        Phase name.
+    Ucol : str
+        Data column with the orientation matrices.
+    threshold_deg : float
+        Misorientation threshold (deg) for grain boundaries.
+    min_grain_size : int
+        Minimum grain size (pixels). Smaller grains are reset to unlabelled.
 
-    Returns:
-    grain_ids (ndarray) : labeled grain map
-    gb_mask  (bool array) : grain boundary mask
-    mis_max (ndarray) : max misorientation (between x and y misorientation) map
+    Returns
+    -------
+    grain_ids : ndarray
+        Labelled grain map.
+    gb_mask : ndarray of bool
+        Grain boundary mask.
+    mis_max : ndarray
+        Max of the x and y neighbour misorientations.
     """
     assert pname in xmap.phases.pnames, 'Phase name not recognized'
 
@@ -92,23 +106,32 @@ def segment_grains(xmap, pname, Ucol='U', threshold_deg=10, min_grain_size=3):
 
 def local_misorientation(xmap, pname, Ucol='U', kernel_size=3, threshold_deg=10, mode='mean', use_numba_acceleration=True):
     """
-    Compute Kernel Average (KAM) or Kernel Median Misorientation (KMM). similar to MTEX's function. 
-    
+    Kernel average (KAM) or kernel median misorientation map.
+
+    Similar to the MTEX function.
+
     Parameters
     ----------
-    xmap   : Pixelmap Object containing orientation data.
-    pname  : (str) Phase name.
-    Ucol   : (str) Column containing orientation matrices.
-    kernel_size   : (int) Size of local kernel (odd integer).
-    threshold_deg : (float) Max misorientation to include in averaging.
-    mode : {'mean', 'median'} Averaging mode.
+    xmap : pixelmap.Pixelmap
+        Pixel map with orientation data.
+    pname : str
+        Phase name.
+    Ucol : str
+        Data column with the orientation matrices.
+    kernel_size : int
+        Kernel size (odd).
+    threshold_deg : float
+        Neighbours with a larger misorientation (deg) are ignored.
+    mode : {'mean', 'median'}
+        Averaging mode.
     use_numba_acceleration : bool
-        If True -> fast Numba implementation (ignores symmetry but faster).
-        If False -> accurate Orix implementation (handles symmetry, slower).
-    
+        True: fast numba version, ignores crystal symmetry. False: orix version,
+        handles symmetry, slower.
+
     Returns
     -------
-    kam_map : (ndarray) Map of local misorientation values (in degrees).
+    kam_map : ndarray
+        Local misorientation (deg).
     """
     assert pname in xmap.phases.pnames, 'Phase name not recognized'
     assert mode in ('mean', 'median')
@@ -137,10 +160,7 @@ def local_misorientation(xmap, pname, Ucol='U', kernel_size=3, threshold_deg=10,
 
 @njit(parallel=True, fastmath=True)
 def _local_misorient_numba(U, kernel_size=3, threshold_rad=0.1745, mode_mean=True):
-    """
-    Numba-accelerated local misorientation (KAM) computation.
-    Returns Local mean/median misorientation per pixel (radians).
-    """
+    """Numba local misorientation (no crystal symmetry). Returns the mean or median per pixel (rad)."""
     nx, ny = U.shape[:2]
     r = kernel_size // 2
     kam_map = np.zeros((nx, ny))
@@ -181,6 +201,7 @@ def _local_misorient_numba(U, kernel_size=3, threshold_rad=0.1745, mode_mean=Tru
 
 
 def _local_misorient_orix(U, sym, kernel_size=3, threshold_rad=0.1745, mode='mean'):
+    """Orix local misorientation with crystal symmetry `sym`. Returns the mean or median per pixel (deg)."""
     nx, ny = U.shape[:2]
     r = kernel_size // 2
     kam_map = np.zeros((nx, ny))
@@ -210,28 +231,28 @@ def _local_misorient_orix(U, sym, kernel_size=3, threshold_rad=0.1745, mode='mea
 
 def local_orientation_smooth_orix(U, sym, kernel_size=3, global_mask = None, local_mask=None, threshold_deg=None):
     """
-    Smooth orientations using local geodesic averaging (SO(3)).
+    Smooth orientations by local geodesic averaging in SO(3).
 
     Parameters
     ----------
-    U   : ndarray (nx, ny, 3, 3)
-        orientation matrices
-    sym : orix.symmetry.Symmetry
-        Crystal symmetry
-    kernel_size : int 
-        Sliding window size (odd)
-    threshold_deg : float
-        Maximum misorientation (degree) to include neighbor
-    global_mask : ndarray (nx, ny), bool
-        pixel selection mask applied globally on the map (e.g. for phase selection)
-    local_mask : ndarray (nx, ny), int
-        label map to apply local mask on per-pixel basis: for a pixel (i,j) with label value k,
-        builds local mask to keep only pixel neighbours sharing the same label value k. 
-        typical use-case: grain-based selection for orientation refinement
+    U : ndarray, shape (nx, ny, 3, 3)
+        Orientation matrices.
+    sym : orix.quaternion.Symmetry
+        Crystal symmetry.
+    kernel_size : int
+        Sliding window size (odd).
+    global_mask : ndarray of bool, shape (nx, ny), optional
+        Pixel selection applied to the whole map (e.g. phase selection).
+    local_mask : ndarray of int, shape (nx, ny), optional
+        Label map. For a pixel with label k, only neighbours with label k are
+        used (e.g. smoothing within grains).
+    threshold_deg : float, optional
+        Neighbours with a larger misorientation (deg) are ignored.
 
     Returns
     -------
-    U_smooth : ndarray (nx, ny, 3, 3) – Smoothed orientation matrices
+    U_smooth : ndarray, shape (nx, ny, 3, 3)
+        Smoothed orientation matrices.
     """
     
     nx, ny = U.shape[:2]
@@ -288,22 +309,35 @@ def local_orientation_smooth_orix(U, sym, kernel_size=3, global_mask = None, loc
 
 def compute_GROD(xmap, phase=None, pixel_orientation="U", reference_frame="sample", axis_coordinates="cartesian", degrees=True):
     """
-    Compute Grain Reference Orientation Deviation (GROD) — misorientation of each pixel from its grain mean orientation, modulo crystal symmetry.
-    Mean grain orientation is taken from the grain list in xmap.grains. 
-    
+    Grain reference orientation deviation (GROD).
+
+    Misorientation of each pixel from its grain mean orientation (taken from
+    xmap.grains), modulo crystal symmetry.
+
     Parameters
     ----------
-    xmap : PixelMap  object with orientation data and computed grains.
-    phase (str): phase name. If none, compute GROD for all phases
-    pixel_orientation (str) : data column with pixel orientation matrices (default 'U').
-    reference_frame {'sample', 'crystal'}: Frame in which the misorientation axis is expressed.
-    axis_coordinates {'cartesian', 'polar'}: Output axis coordinate type: cartesian (x,y,z) or polar (azimuth, dip)
-    degrees (bool) :  Return angles and polar coordinates in degrees. Default is True
+    xmap : pixelmap.Pixelmap
+        Pixel map with orientations and grains.
+    phase : str, optional
+        Phase name. None: all phases.
+    pixel_orientation : str
+        Data column with the pixel orientation matrices.
+    reference_frame : {'sample', 'crystal'}
+        Frame of the misorientation axis.
+    axis_coordinates : {'cartesian', 'polar'}
+        Axis as (x, y, z) or as (azimuth, dip).
+    degrees : bool
+        Angles in degrees.
 
-    Returns: GROD angle and axis ndarrays as a dictionnary
+    Returns
+    -------
+    dict
+        'angle' and either 'axis_xyz' or 'axis_polar'.
 
-    NOTE: GROD axis orientation can be returned either in polar or cartesian coordinates. To plot an ipf color map of axis orientation, use cartesian coordinates. 
-    For axis orientation in the sample reference frame, use a full color key (symmetry='C1'), as the misorientation axes in specimen coordinates have no symmetry. 
+    Notes
+    -----
+    For an IPF colour map of the axis, use cartesian coordinates. Axes in the
+    sample frame have no symmetry: use a full colour key (symmetry 'C1').
     """
     assert pixel_orientation in xmap.titles(), "orientation data not recognized"
     assert len(xmap.grains.glist) > 0, "no grains found — run grain segmentation first"

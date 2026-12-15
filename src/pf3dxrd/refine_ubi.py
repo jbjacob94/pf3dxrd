@@ -1,3 +1,11 @@
+"""
+UBI scoring and refinement for pixels or grains, using all their peaks.
+
+Peaks are optionally merged by hkl, scored (number indexed, residual,
+completeness, intensity correlation) and the UBI is refined by least squares.
+Pixel and grain refinements run in parallel worker processes.
+"""
+
 import numpy as np
 from tqdm import tqdm
 from numba import njit
@@ -11,9 +19,6 @@ from pf3dxrd import peak_mapping
 
 
 
-""" 
-grain/pixel UBI refinement : refine UBI using all peaks in the selection
-"""
 
 
 #  -----Low-level functions (numba) -----
@@ -22,7 +27,7 @@ grain/pixel UBI refinement : refine UBI using all peaks in the selection
 # 3×3 matrix inverse 
 @njit(cache=True)
 def _inv3x3(m):
-    """Returns (success, inverse) for a 3x3 matrix. success=False if singular."""
+    """Return (success, inverse) of a 3x3 matrix. success is False if it is singular."""
     det = (m[0,0]*(m[1,1]*m[2,2]-m[1,2]*m[2,1])
           -m[0,1]*(m[1,0]*m[2,2]-m[1,2]*m[2,0])
           +m[0,2]*(m[1,0]*m[2,1]-m[1,1]*m[2,0]))
@@ -45,8 +50,9 @@ def _inv3x3(m):
 @njit(cache=True)
 def _compute_hkl_residuals(ubi, gvecs, hkl_tol):
     """
-    For each g-vector, compute fractional hkl and squared residual.
-    Returns hkl_int, drlv2, mask (peaks within tolerance).
+    Integer hkl, squared hkl residual and tolerance mask of each g-vector.
+
+    Returns (hkl_int, drlv2, mask), with mask True where drlv2 < hkl_tol**2.
     """
     ng = gvecs.shape[0]
     hkl_int = np.empty((ng, 3), dtype=np.float64)
@@ -73,10 +79,7 @@ def _compute_hkl_residuals(ubi, gvecs, hkl_tol):
 #  least-squares UB refinement
 @njit(cache=True)
 def _refine_ubi(ubi, gvecs, hkl_int, mask):
-    """
-    Refine UBI from indexed peaks. 
-    Returns (success, refined_ubi).
-    """
+    """Least-squares UBI from the masked g-vectors and their integer hkl. Returns (success, ubi)."""
     R = np.zeros((3,3))
     H = np.zeros((3,3))
     for k in range(gvecs.shape[0]):
@@ -102,15 +105,31 @@ def _refine_ubi(ubi, gvecs, hkl_int, mask):
 # cluster g-vectors by hkl
 ###########################################################################
 def cluster_by_hkl(gvecs, intensities, ubi):
-    """  Cluster g-vectors by their integer hkl indices and merge redundant peaks. 
-    The merged peak’s g-vector is computed as a weighted average of all contributing g-vectors (weights = intensities)
+    """
+    Merge g-vectors with the same integer hkl.
+
+    The merged g-vector is the intensity-weighted mean of the g-vectors of the
+    same hkl.
+
+    Parameters
+    ----------
+    gvecs : ndarray, shape (N, 3)
+        g-vectors.
+    intensities : ndarray, shape (N,)
+        Peak intensities (weights).
+    ubi : ndarray, shape (3, 3)
+        UBI used to compute hkl.
 
     Returns
     -------
-    gv_mean : (M, 3) ndarray of weighted-mean g-vector for each unique (h,k,l) index.
-    hklu : (3, M) ndarray of unique integer (h,k,l) triplets corresponding to each merged peak.
-    Isum : (M,) ndarray of summed intensity for each unique hkl.
-    Imean : (M,) ndarray of averaged intensity for each unique hkl
+    gv_mean : ndarray, shape (M, 3)
+        Weighted mean g-vector of each unique hkl.
+    hklu : ndarray, shape (3, M)
+        Unique hkl.
+    Isum : ndarray, shape (M,)
+        Summed intensity of each unique hkl.
+    Imean : ndarray, shape (M,)
+        Mean intensity of each unique hkl.
     """
     # Compute integer hkl indices for each g-vector
     hkls = np.round(ubi @ gvecs.T)
@@ -135,6 +154,7 @@ def cluster_by_hkl(gvecs, intensities, ubi):
 
 @njit
 def _reduce_groups(group_starts, group_ends, gvecs, intensities):
+    """Intensity-weighted mean g-vector, summed and mean intensity of each group of rows [start, end)."""
     n_groups = len(group_starts)
     gv_mean = np.zeros((n_groups, 3))
     Isum = np.zeros(n_groups)
@@ -159,45 +179,55 @@ def _reduce_groups(group_starts, group_ends, gvecs, intensities):
 def score_and_refine(ubi, gvecs, intensities, cs=None, hkl_tol=0.1,
                      refine=True, mergeHKL=True, useIntensity=False):
     """
-    Score (and optionally refine) a UBI candidate.
-    similar to cImageD11.score in concept but returns additional metrics (drlv2, completeness)
-    and includes an option to merge g-vectors by unique hkl before scoring
+    Score a UBI against g-vectors and optionally refine it.
 
-    Args
-    -------
-    ubi          : ndarray (3,3) — UBI matrix
-    gvecs        : ndarray (N,3) — g-vectors array (gx,gy,gz)
-    intensities  : array (N,)    — reflection intensity
-    cs           : CrystalStructure object for structure factor computation (optional)
-    hkl_tol      : float — hkl tolerance
-    refine       : bool  — if True, refine the UBI matrix (mergeHKL is forced True)
-    mergeHKL     : bool  — if True, merge g-vectors by unique hkl before scoring
-                           (forced True when refine=True)
-    useIntensity : bool  — if True, returns intensity correlation score
+    Similar to cImageD11.score / score_and_refine, but can merge g-vectors by
+    hkl first and returns more metrics.
+
+    Parameters
+    ----------
+    ubi : ndarray, shape (3, 3)
+        UBI matrix.
+    gvecs : ndarray, shape (N, 3)
+        g-vectors (gx, gy, gz).
+    intensities : ndarray, shape (N,)
+        Peak intensities.
+    cs : crystal_structure.CS, optional
+        Phase, for structure factors (needed if useIntensity).
+    hkl_tol : float
+        hkl tolerance.
+    refine : bool
+        Refine the UBI (forces mergeHKL).
+    mergeHKL : bool
+        Merge g-vectors by hkl before scoring.
+    useIntensity : bool
+        Compute the correlation of observed and calculated intensities.
 
     Returns
     -------
-    ubi_out      : ndarray (3,3) — refined UBI if refine=True, else input UBI
-    nindx        : int    — number of indexed peaks (unique if mergeHKL, raw otherwise)
-    drlv2        : float  — mean squared hkl residual of indexed peaks
-    completeness : float  — fraction of total intensity indexed
-    I_indexed    : float  — total intensity indexed
-    Iscore       : float  — Pearson correlation of observed vs predicted intensities
-                            (nan if useIntensity=False)
-    success      : bool   — True if refinement succeeded; always True if refine=False
+    ubi_out : ndarray, shape (3, 3)
+        Refined UBI if refine, else the input UBI.
+    nindx : int
+        Number of indexed peaks (unique hkl if merged).
+    drlv2 : float
+        Mean squared hkl residual of the indexed peaks.
+    completeness : float
+        Fraction of the total intensity indexed.
+    I_indexed : float
+        Total intensity indexed.
+    Iscore : float
+        Pearson correlation of observed and calculated intensities (nan if
+        useIntensity is False).
+    success : bool
+        False if fewer than 3 peaks are indexed or refinement fails (other
+        outputs are then nan).
 
-    Benchmarks for 10-20k gvectors:
-    -----------------------------------------------
-    score only (refine = False):
-    mergeHKL=False, useIntensity=False : ~0.1-0.3 ms
-    mergeHKL=True,  useIntensity=False : ~1-3 ms
-    mergeHKL=True,  useIntensity=True  : ~10-20 ms
-    cImageD11.score (no merging, just nindx): ~ 0.03-0.05 ms
-    
-    score and refine (refine = True)
-    useIntensity=False : ~1-3 ms
-    useIntensity=True  : ~10-20 ms
-    cImageD11.score_and_refine (no merging) : ~0.1-0.3 ms
+    Notes
+    -----
+    Timings for 10-20k g-vectors. Score only: 0.1-0.3 ms without merging,
+    1-3 ms with merging, 10-20 ms with useIntensity (cImageD11.score:
+    0.03-0.05 ms). Score and refine: 1-3 ms, 10-20 ms with useIntensity
+    (cImageD11.score_and_refine: 0.1-0.3 ms).
     """
     mergeHKL = mergeHKL or refine  # refinement requires merged g-vectors
 
@@ -259,6 +289,7 @@ _worker_cs  = None
 _worker_kw  = None   # score_and_refine kwargs (hkl_tol, mergeHKL, useInts)
 
 def _init_refine_worker(cf, cs, score_kw):
+    """Store the peakfile, phase and score_and_refine options in the worker process."""
     global _worker_cf, _worker_cs, _worker_kw
     _worker_cf = cf
     _worker_cs = cs
@@ -266,13 +297,21 @@ def _init_refine_worker(cf, cs, score_kw):
 
 # -- chunk wrappers --
 def _refine_px_chunk_wrapper(chunk):
+    """Refine a chunk of pixels in a worker."""
     return [_refine_one_pixel(args) for args in chunk]
 
 def _refine_grains_chunk_wrapper(chunk):
+    """Refine a chunk of grains in a worker."""
     return [_refine_one_grain(g) for g in chunk]
 
 # -- core refinement functions -- 
 def _refine_one_pixel(args):
+    """
+    Refine one pixel UBI with the peaks of its kernel.
+
+    `args` is (px, ubi, kernel_size). Returns (px, ubi, nindx, drlv2,
+    completeness, I_indexed, I_corr), nan if the pixel has fewer than 3 peaks.
+    """
     px, ubi, kernel_size = args
     default = (np.full((3,3), np.nan), np.nan, np.nan, np.nan, np.nan, np.nan)
 
@@ -291,6 +330,12 @@ def _refine_one_pixel(args):
 
 def _refine_one_grain(g, debug=False):
     
+    """
+    Refine one grain UBI with its peaks (g.pksindx).
+
+    Sets ubi, nindx, drlv2, completeness, I_indexed and I_corr as grain
+    attributes and returns the grain.
+    """
     default = (np.full((3,3), np.nan), np.nan, np.nan, np.nan, np.nan, np.nan)
 
     if not hasattr(g,'pksindx'):
@@ -318,6 +363,36 @@ def _refine_one_grain(g, debug=False):
 def refine_px_ubis(cf, pxlist, UBIs, ncpu=1, chunksize=50, hkl_tol=0.05,
                    cs=None, useInts=False, kernel_size=1):
 
+    """
+    Refine pixel UBIs in parallel, each with the peaks of its pixel kernel.
+
+    Parameters
+    ----------
+    cf : ImageD11.columnfile.columnfile
+        Peakfile sorted by xyi, with gx, gy, gz and norm_intensity or
+        sum_intensity.
+    pxlist : list of int
+        xyi index of the pixels.
+    UBIs : list of (3, 3) arrays
+        Starting UBI of each pixel.
+    ncpu : int
+        Number of worker processes.
+    chunksize : int
+        Pixels per task.
+    hkl_tol : float
+        hkl tolerance.
+    cs : crystal_structure.CS, optional
+        Phase, needed if useInts.
+    useInts : bool
+        Compute the intensity correlation score.
+    kernel_size : int
+        Odd kernel size for peak selection (see peak_mapping.pks_from_px).
+
+    Returns
+    -------
+    dict
+        {px: (ubi, nindx, drlv2, completeness, I_indexed, I_corr)}.
+    """
     assert cf.sortedby == 'xyi', 'peakfile not sorted correctly. please sort by xyi column'
 
     score_kw = dict(hkl_tol=hkl_tol, refine=True, useIntensity=useInts)
@@ -355,6 +430,33 @@ def refine_px_ubis(cf, pxlist, UBIs, ncpu=1, chunksize=50, hkl_tol=0.05,
 
 def refine_grains_ubis(cf, glist, ncpu=1, chunksize=10, hkl_tol=0.3, cs=None, useInts=False):
 
+    """
+    Refine grain UBIs in parallel, each with its peaks (g.pksindx).
+
+    Parameters
+    ----------
+    cf : ImageD11.columnfile.columnfile
+        Peakfile sorted by xyi, with gx, gy, gz and norm_intensity or
+        sum_intensity.
+    glist : list of ImageD11.grain.grain
+        Grains with ubi and pksindx (see peak_mapping.map_grains_to_cf).
+    ncpu : int
+        Number of worker processes.
+    chunksize : int
+        Grains per task.
+    hkl_tol : float
+        hkl tolerance.
+    cs : crystal_structure.CS, optional
+        Phase, needed if useInts.
+    useInts : bool
+        Compute the intensity correlation score.
+
+    Returns
+    -------
+    list of ImageD11.grain.grain
+        Refined grains, with ubi, nindx, drlv2, completeness, I_indexed and
+        I_corr attributes.
+    """
     assert cf.sortedby == 'xyi', 'peakfile not sorted correctly. please sort by xyi column'
 
     score_kw = dict(hkl_tol=hkl_tol, refine=True, useIntensity=useInts)
@@ -392,15 +494,21 @@ def refine_grains_ubis(cf, glist, ncpu=1, chunksize=10, hkl_tol=0.3, cs=None, us
     
 def compute_refinement_stats(results):
     """
-    Unpack refinement /indexing results, compute summary statistics, and plot distributions.
+    Print and plot summary statistics of refinement or indexing results.
 
-    results : dict  {px: [ubi, nindx, drlv2, completeness, I_indexed, I_corr]}
-    returned by refine_px_ubis / local_indexing.run_indexing_parallel
-    
+    Parameters
+    ----------
+    results : dict
+        {px: (ubi, nindx, drlv2, completeness, I_indexed, I_corr)}, as returned
+        by refine_px_ubis or local_indexing.run_indexing_parallel.
 
     Returns
     -------
-    stats : dict  {metric_name: {'mean': float, 'q05': float, 'q50': float, 'q95': float}}
+    stats : dict
+        {metric: {'mean', 'q05', 'q50', 'q95'}}, None for a metric with no valid
+        values.
+    fig : matplotlib Figure
+        Histograms of the metrics.
     """
     # --- unpack ---
     valid = {px: v for px, v in results.items() if not np.isnan(v[1])}  # drop failed pixels

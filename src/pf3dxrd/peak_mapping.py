@@ -1,3 +1,11 @@
+"""
+Mapping between peaks in a peakfile and pixels / grains of a pixel map.
+
+Each peak gets pixel labels (xi, yi, xyi) from its (sx, sy) position in the
+sample. With the peakfile sorted by xyi, the peaks of a pixel, a kernel of
+pixels or a grain mask are found with np.searchsorted.
+"""
+
 import numpy as np
 from tqdm import tqdm
 
@@ -6,28 +14,22 @@ from tqdm import tqdm
 
 
 
-""" 
-- Peakfile-to-pixelmap / peakfile-to-grainmap mapping: 
-
-select peaks corresponding to a pixel or a grain mask from a 2D map and assign grain labels / pixel labels to 
-the peaks in corresponding peakfile. 
-
-- g-vectors merging:
-For a given set of g-vectors and a UBI matrix, group g-vectors by unique hkl index and return mean g-vector + total and average intensity
-"""
 
 
 # Peak mapping on a 2D pixel grid and peak selection by pixel index
 ###########################################################################
 
 def xyi(xi, yi):
-    """ Converts (xi,yi) pixel coordinates to a unique index xyi = xi + 10000 * yi (used in pixelmap).
-    Only works if the map is less than 10000 px wide, which should normally be the case"""
+    """
+    Unique pixel index xyi = xi + 10000 * yi, as used in pixelmap.
+
+    Valid for maps less than 10000 pixels wide.
+    """
     return int(xi+10000*yi)
 
 
 def xyi_inv(xyi):
-    """ converts xyi index to (xi,yi) pixel coordinates"""
+    """Pixel coordinates (xi, yi) of pixel index xyi (inverse of xyi)."""
     xi = xyi % 10000
     yi = xyi // 10000
     return xi, yi
@@ -35,15 +37,20 @@ def xyi_inv(xyi):
 
 def add_pixel_labels(cf, ds, y0=None):
     """
-    Compute pixel coordinates (xi,yi) and pixel index (xyi) for each peak in a peakfile cf, using (sx,sy) coordinates in sample space. 
-    Adds new columns xi, yi and xyi to the peakfile
-    
-    Args:
-    -------
-    cf : ImageD11 columnfile, must contain sx, sy columns giving peak coordinates in the sample reference frame
-    ds : ImageD11 dataset for binning
-    
-    See also: xyi
+    Add pixel labels xi, yi and xyi to each peak, from its (sx, sy) position.
+
+    Parameters
+    ----------
+    cf : ImageD11.columnfile.columnfile
+        Peakfile with sx, sy columns (peak positions in the sample frame).
+    ds : ImageD11.sinograms.dataset.DataSet
+        Dataset, gives the bins (ybinedges, ystep).
+    y0 : float, optional
+        Position of the rotation axis in dty. Default: centre of the dty range.
+
+    Notes
+    -----
+    Adds columns xi, yi and xyi to cf. See also xyi.
     """
     assert all(['sx' in cf.titles, 'sy' in cf.titles]), '(sx,sy) coordinates in sample reference frame have not been computed'
     if y0 is None:
@@ -61,22 +68,24 @@ def add_pixel_labels(cf, ds, y0=None):
     
     
 def sorted_xyi_inds(cf):
-    """ 
-    Runs np.searchsorted on xyi column in cf. Make sure cf is sorted by xyi before. 
-    
-    Output constains the list of first index positions (inds) of each unique xyi value. 
-    e.g: xyi = [0,0,0,1,1,2,3,3,4,4,4] -> inds = [0,3,5,6,8,10]. This allows to quickly find all peaks with
-    the same xyi index in cf (ie all peaks from the same pixel), which are between positions inds[i] and inds[i+1] in the
-    sorted xyi array.
-    
-    Args: 
-    --------
-    cf : imageD11 columnfile, with xyi column
-    
-    Returns:
-    --------
-    xyi_uniq (np.array): unique xyi indices in cf.xyi
-    inds (np.array): first index position of each unique value xyi_uniq in cf.xyi 
+    """
+    First row of each pixel in a peakfile sorted by xyi.
+
+    Sorts cf by xyi if needed. Peaks of pixel xyi_uniq[i] are in rows
+    inds[i]:inds[i+1]. Example: xyi = [0,0,0,1,1,2,3,3,4,4,4] gives
+    inds = [0,3,5,6,8,11].
+
+    Parameters
+    ----------
+    cf : ImageD11.columnfile.columnfile
+        Peakfile with an xyi column.
+
+    Returns
+    -------
+    xyi_uniq : list
+        Unique xyi values.
+    inds : ndarray
+        First row of each unique xyi, with cf.nrows appended.
     """
     
     assert 'xyi' in cf.titles, 'xyi has not been computed. Run add_pixel_labels first'
@@ -94,18 +103,23 @@ def sorted_xyi_inds(cf):
 
 def pks_inds(sorted_xyi_array, xyi_list, check_list = False):
     """
-    find all peaks belonging to a list of pixels, defined by their xyi index. Useful for peak selection over large 
-    multi-pixel domains (e.g. grain mask) .
-    
-    Args:
+    Rows of all peaks in a list of pixels (e.g. a grain mask).
+
+    Slower than pks_inds_fast.
+
+    Parameters
+    ----------
+    sorted_xyi_array : ndarray
+        Sorted xyi column of the peakfile (e.g. cf.xyi).
+    xyi_list : list of int
+        xyi indices of the pixels.
+    check_list : bool
+        Check that all pixels of xyi_list are in sorted_xyi_array (slow).
+
+    Returns
     -------
-    sorted_xyi_array : array of sorted xyi indices in peakfile. (e.g cf.xyi)
-    xyi_list : list of xyi indices of pixels to search
-    check_list (bool) : check whether list of provided xyi indices is correct (slower). Default is False
-    
-    Returns:
-    ---------
-    pks : array of index positions in cf for all peaks in pixel selection
+    pks : ndarray
+        Rows of the peaks in the peakfile.
     """
     if check_list:
         xyi_uniq = np.unique(sorted_xyi_array)
@@ -117,18 +131,24 @@ def pks_inds(sorted_xyi_array, xyi_list, check_list = False):
 
 def pks_inds_fast(sorted_xyi_array, xyi_list, check_list = False):
     """
-    Find all peaks belonging to a list of pixels, defined by their xyi index.
-    Faster than pks_inds. Usefull for peak to grain mapping
-    
-    Args:
+    Rows of all peaks in a sorted list of pixels (e.g. a grain mask).
+
+    Pixels with consecutive xyi are searched as one block, which makes it faster
+    than pks_inds.
+
+    Parameters
+    ----------
+    sorted_xyi_array : ndarray
+        Sorted xyi column of the peakfile (e.g. cf.xyi).
+    xyi_list : list of int
+        Sorted xyi indices of the pixels.
+    check_list : bool
+        Check that all pixels of xyi_list are in sorted_xyi_array (slow).
+
+    Returns
     -------
-    sorted_xyi_array : array of sorted xyi indices in peakfile. (e.g cf.xyi)
-    xyi_list : list of xyi indices for pixels to search
-    check_list : check whether list of provided xyi indices is correct (slower). Default is False
-    
-    Returns:
-    ---------
-    pks : array of index positions in cf for all peaks in pixel selection
+    pks : ndarray
+        Rows of the peaks in the peakfile.
     """
     
     if check_list:
@@ -158,18 +178,24 @@ def pks_inds_fast(sorted_xyi_array, xyi_list, check_list = False):
         
         
 def pks_from_px(sorted_xyi_array, xy0, kernel_size=1, debug=0):
-    """ select all peaks from a pixel using xyi indices in peakfile. Allows selection of peaks within a n x n kernel centered on the pixel.
-    
-    Args:
-    ---------
-    sorted_xyi_array : array of sorted xyi indices in peakfile. (e.g cf.xyi)
-    xy0  (int)       : pixel xyi index
-    kernel_size (int) : kernel size for peak selection arround the central pixel. odd integer >=1.
-                        1 corresponds to "normal" selection only from the pixel xy0  
-    
-    Returns: 
-    ---------
-    pks : array of index positions in cf for all peaks in selection
+    """
+    Rows of the peaks of one pixel, or of a kernel of pixels centred on it.
+
+    Parameters
+    ----------
+    sorted_xyi_array : ndarray
+        Sorted xyi column of the peakfile (e.g. cf.xyi).
+    xy0 : int
+        xyi index of the pixel.
+    kernel_size : int
+        Odd size of the kernel. 1: the pixel only.
+    debug : int
+        Print the searchsorted bounds.
+
+    Returns
+    -------
+    pks : ndarray
+        Rows of the peaks in the peakfile.
     """
     # find index positions to pass to np.searchsorted
     xy0 = int(xy0)
@@ -193,17 +219,25 @@ def pks_from_px(sorted_xyi_array, xy0, kernel_size=1, debug=0):
 ###########################################################################
     
 def pks_from_grain(cf, g, check_px_inds=False):
-    """find peak indices corresponding to a grain g in a peakfile cf
-    
-    Args:
-    ---------
-    cf : peakfile sorted by xyi index
-    g  : ImageD11 grain. must contain a "xyi_indx" attribute providing the list of xyi indices over which the grain mask extends
-    check_px_inds: check whether all xyi indices in g.xyi_indx are present in cf (slow). Default is False
+    """
+    Rows of the peaks of grain g in peakfile cf.
 
-    Returns :
-    ---------
-    pks: list of peak indices in cf corresponding to grain g"""
+    Sorts cf by xyi if needed.
+
+    Parameters
+    ----------
+    cf : ImageD11.columnfile.columnfile
+        Peakfile with an xyi column.
+    g : ImageD11.grain.grain
+        Grain with an xyi_indx attribute (xyi indices of its pixel mask).
+    check_px_inds : bool
+        Check that all pixels of g.xyi_indx are in cf (slow).
+
+    Returns
+    -------
+    pks : ndarray
+        Rows of the grain peaks in cf.
+    """
     
     assert 'xyi_indx' in dir(g)
     
@@ -215,16 +249,20 @@ def pks_from_grain(cf, g, check_px_inds=False):
    
 
 def map_grains_to_cf(glist, cf, overwrite=False):
-    """ 
-    For each grain a grain list, find corresponding peaks in the peakfile and do grains-to-peakfile / peakfile-to-grains mapping: 
-    - add grain_id column to peakfile
-    - add peaks index (pksindx) as a new attribute to all grains in the list
-    
-    Args: 
-    --------
-    glist : list of ImageD1 grains. Should have xyi_indx property corresponding to the grain mask on the pixel grid
-    cf    : ImageD11 columnfile (peakfile), with xyi column
-    overwrite : if True, reset grain_id column in peakfile. default if False
+    """
+    Map grains to peaks and peaks to grains.
+
+    Adds (or updates) a 'grain_id' column in cf, and sets `g.pksindx`, the rows
+    of its peaks, for each grain.
+
+    Parameters
+    ----------
+    glist : list of ImageD11.grain.grain
+        Grains with gid and xyi_indx (pixel mask) attributes.
+    cf : ImageD11.columnfile.columnfile
+        Peakfile with an xyi column.
+    overwrite : bool
+        Reset the grain_id column to -1 first.
     """
         
     if 'grain_id' not in cf.titles or overwrite:
