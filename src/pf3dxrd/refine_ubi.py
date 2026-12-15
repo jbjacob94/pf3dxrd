@@ -1,21 +1,13 @@
-import os, sys, copy
 import numpy as np
 from tqdm import tqdm
 from numba import njit
 import multiprocessing
-from multiprocessing import Pool
 from concurrent.futures import ProcessPoolExecutor, as_completed
 
-from scipy.spatial.transform import Rotation as R
 
-import ImageD11.columnfile, ImageD11.grain, ImageD11.refinegrains, ImageD11.cImageD11
-import xfab
 import matplotlib.pyplot as plt
-from orix import quaternion as oq, vector as ovec
-import orix.vector as ovec, orix.quaternion as oq
-from orix.crystal_map import Phase
 
-from pf3dxrd import utils, crystal_structure, pixelmap, peak_mapping
+from pf3dxrd import peak_mapping
 
 
 

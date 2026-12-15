@@ -1,7 +1,5 @@
-import os, sys
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
-import pylab as pl
 from tqdm import tqdm
 from numba import njit, prange
 
@@ -12,9 +10,7 @@ import ImageD11.columnfile
 import ImageD11.grain
 import ImageD11.refinegrains
 import ImageD11.unitcell
-import xfab
-from orix import data, io, plot as opl, quaternion as oq, vector as ovec
-from pf3dxrd import utils, crystal_structure
+from orix import quaternion as oq
 
 
 

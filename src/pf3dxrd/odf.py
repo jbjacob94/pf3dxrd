@@ -29,7 +29,6 @@ import matplotlib.pyplot as plt
 
 import ImageD11.unitcell
 import orix.vector as ovec
-from pf3dxrd import crystal_structure
 
 
 
@@ -354,29 +353,3 @@ def miller_to_str(miller_tuple):
 # --------------------------------------------------------------------------
 # Demo
 # --------------------------------------------------------------------------
-if __name__ == "__main__":
-    rng = np.random.default_rng(0)
-
-    def sample_vmf(mu, kappa, n, rng):
-        return vonmises_fisher(mu=mu / np.linalg.norm(mu), kappa=kappa).rvs(n, random_state=rng)
-
-    # Two texture components + a weak background, deliberately including one
-    # cluster centered very close to the pole (0,0,1) to stress-test it.
-    v1 = sample_vmf(np.array([0.0, 0.0, 1.0]), kappa=80, n=600, rng=rng)   # at the pole
-    v2 = sample_vmf(np.array([1.0, 1.0, 0.5]), kappa=40, n=800, rng=rng)  # off-pole
-    v3 = rng.normal(size=(150, 3))
-    v3 /= np.linalg.norm(v3, axis=1, keepdims=True)                       # near-uniform bg
-
-    data = np.vstack([v1, v2, v3])
-
-    density, nside = vmf_kde_healpix(data, kappa=60, nside=64, antipodal=True)
-
-    fig, ax = plt.subplots(figsize=(6, 6))
-    plot_pole_figure(density, nside, ax=ax,
-                      title="Equal-area pole figure (pole at center, no artifact)")
-    fig.savefig("/home/claude/pole_figure_demo.png", dpi=150, bbox_inches="tight")
-
-    plot_mollweide(density, nside, title="Full-sphere density (Mollweide)")
-    plt.savefig("/home/claude/mollweide_demo.png", dpi=150, bbox_inches="tight")
-
-    print("Saved pole_figure_demo.png and mollweide_demo.png")
