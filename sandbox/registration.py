@@ -2,6 +2,11 @@
 registration.py
 ================
 
+WORK IN PROGRESS: not part of the pf3dxrd package, not tested. Known issues:
+register_maps calls apply_rotation_to_U without its symmetry argument, the
+_self_test referred to below does not exist, and completeness_key defaults to
+'completeness' while local indexing writes 'indx_completeness'.
+
 Rigid registration (in-plane rotation about the vertical/beam-normal axis
 + x-y translation) of successive scanning-3DXRD maps acquired on the same
 nominal grid but with the sample shifted / rotated between scans.
