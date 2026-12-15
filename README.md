@@ -29,20 +29,29 @@ A series of notebooks orchestrate the full pipeline, from raw HDF5 files to inde
 There used to be a series of tutorial notebooks with more detailed explanations of each step. These are badly outdated and would need substantial updates to run properly, so they have been moved to the `trash` folder for now. They may still be worth a read if you want to understand the method in more depth.
 
 ## Installation
-`pf3dxrd` is not yet packaged as a proper Python package — it is currently just a collection of Python modules and scripts. To use it, clone the repository into your project folder:
+Install with pip into your Python environment (this also installs the required ImageD11 version, see below):
 
-```git clone git@github.com:jbjacob94/pf3dxrd.git```
+```
+python -m pip install git+https://github.com/jbjacob94/pf3dxrd.git
+```
+
+To also install the packages used by the notebooks (jupyterlab, papermill, scikit-learn, uvw), add the `notebooks` extra. For development, clone the repository and install it in editable mode, so that changes to the code are used without reinstalling:
+
+```
+git clone git@github.com:jbjacob94/pf3dxrd.git
+cd pf3dxrd
+python -m pip install -e ".[notebooks]"
+```
 
 ## Dependencies
-`pf3dxrd` is built on [FABLE-3DXRD/ImageD11](https://github.com/FABLE-3DXRD/ImageD11).
+`pf3dxrd` is built on [ImageD11](https://github.com/FABLE-3DXRD/ImageD11). The new Friedel pair code (`ImageD11.friedel_pairs`, `ImageD11.match_fpairs_s3dxrd`) is for now only on the [jbjacob94/ImageD11](https://github.com/jbjacob94/ImageD11) fork, which pip installs from GitHub. Other dependencies (orix, Dans_Diffraction, diffpy.structure, healpy, numba, ...) are listed in `pyproject.toml` and installed automatically.
 
-The `crystal_structure.py` module additionally relies on `orix`, `Dans_diffraction`, and `diffpy.structure`:
-
-```python -m pip install Dans_diffraction diffpy.structure orix```
-
+SLURM jobs submitted from pf3dxrd run with the same Python interpreter, ImageD11 and pf3dxrd as the session that submitted them.
 
 ## Usage
-To use `pf3dxrd`, import the modules directly into your project (e.g. `from pf3dxrd.pf3dxrd import pixelmap, local_indexing`) after cloning the repository into your project folder.
+```python
+from pf3dxrd import pixelmap, local_indexing
+```
 
 ## Documentation
 The processing pipeline is described in detail in [Jacob et al. 2024](https://doi.org/10.1107/S1600576724009634). The notebook series is also densely commented and can be used as a step-by-step guide. For specifics about individual functions, refer to the docstrings — a dedicated documentation file does not yet exist.

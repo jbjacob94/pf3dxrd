@@ -2,22 +2,11 @@
 local indexing script for the friedel pairs pipeline. allows intensity scoring to better match twin domains
 """
 # general modules
-import os, sys, site, time, glob, argparse, subprocess
+import os, sys, time, glob, argparse, subprocess
 
 os.environ["OMP_NUM_THREADS"] = "1"
 os.environ["OPENBLAS_NUM_THREADS"] = "1"
 os.environ["MKL_NUM_THREADS"] = "1"
-
-# Python path: needs to be sorted out. I copied the stuff we put at the beginning of notebooks to load ImageD11 from local user folder (cloned from github), but in production this should not be here
-# python environment stuff
-IMAGED11_PATH = '/home/esrf/jean1994b/ImageD11_jbjacob'  # None means do not use git, otherwise enter the name of the folder to use for the git checkout "ImageD11" or "ImageD11_version_xx", etc
-CHECKOUT_PATH = 'ImageD11'  # the name of the git checkout folder within path. None means guess
-
-if IMAGED11_PATH is not None:
-    if '/data/id11/nanoscope' not in sys.path:
-        sys.path.append('/data/id11/nanoscope')
-    import install_ImageD11_from_git
-    PYTHONPATH = install_ImageD11_from_git.setup_ImageD11_from_git(IMAGED11_PATH,CHECKOUT_PATH)
 
 import h5py
 from tqdm import tqdm
@@ -40,12 +29,7 @@ import ImageD11.grain
 import ImageD11.sym_u
 from  ImageD11 import friedel_pairs
 
-# add user site package + custom paths to sys.path. may not be required depending on your python setup
-project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '../..'))
-sys.path.extend([project_root, site.getusersitepackages()])
-
-# pf3dxrd module available at https://github.com/jbjacob94/pf_3dxrd.
-from pf3dxrd.pf3dxrd import utils, pixelmap, crystal_structure, peak_mapping, refine_ubi
+from pf3dxrd import utils, pixelmap, crystal_structure, peak_mapping, refine_ubi
 
 import orix.vector as ovec, orix.quaternion as oq
 from orix.crystal_map import Phase
@@ -242,6 +226,24 @@ def _slurm_dir(dsfile):
 #  Slurm submission
 ######################################################################
  
+def _code_path():
+    """
+    Folders holding the ImageD11 and pf3dxrd packages imported in this session.
+
+    They are put first in the PYTHONPATH of SLURM jobs, so that a job imports
+    the same versions as the session that submitted it, even when one of them
+    was loaded from a git checkout added to sys.path rather than installed.
+    """
+    import ImageD11
+    import pf3dxrd
+    paths = []
+    for mod in (ImageD11, pf3dxrd):
+        folder = os.path.dirname(os.path.dirname(os.path.abspath(mod.__file__)))
+        if folder not in paths:
+            paths.append(folder)
+    return ':'.join(paths)
+
+
 def prepare_bash_script(pksfile, xmapfile, dsfile, parfile, pname,
                          indexing_options_file, opts):
     """
@@ -264,8 +266,6 @@ def prepare_bash_script(pksfile, xmapfile, dsfile, parfile, pname,
     sdir        = _slurm_dir(dsfile)
     dsname      = _dsname(dsfile)
     script_path = os.path.join(sdir, '{}_local_indexing_{}.sh'.format(dsname, pname))
- 
-    this_script = os.path.abspath(__file__)
  
     py_args = [
         '-pksfile  {}'.format(pksfile),
@@ -292,6 +292,8 @@ def prepare_bash_script(pksfile, xmapfile, dsfile, parfile, pname,
         '#SBATCH --error={sdir}/{dsname}_{pname}_%j.err\n'
         '\n'
         '# --- environment setup ---\n'
+        '# same python and the same ImageD11 / pf3dxrd as the submitting session\n'
+        'export PYTHONPATH="{code_path}${{PYTHONPATH:+:$PYTHONPATH}}"\n'
         'export NUMBA_CPU_NAME=generic\n'
         'export NUMBA_CPU_FEATURES=""\n'
         '# ── job info ─────────────────────────────────────────────────\n'
@@ -305,7 +307,7 @@ def prepare_bash_script(pksfile, xmapfile, dsfile, parfile, pname,
         'echo "------------------------------------------------------------"\n'
         '\n'
         '# ── run pipeline ─────────────────────────────────────────────\n'
-        'python {script} \\\n'
+        '"{python}" -c "from pf3dxrd.local_indexing import cli; cli()" \\\n'
         '    {py_args}\n'
         '\n'
         'echo "------------------------------------------------------------"\n'
@@ -320,7 +322,8 @@ def prepare_bash_script(pksfile, xmapfile, dsfile, parfile, pname,
         partition = opts.slurm_partition,
         sdir      = sdir,
         dsfile    = dsfile,
-        script    = this_script,
+        python    = sys.executable,
+        code_path = _code_path(),
         py_args   = py_args_str,
     )
  
@@ -1023,7 +1026,8 @@ parser.add_argument('-usecluster',
                     required=False, default=False, type=_parse_bool)
 
 
-if __name__ == "__main__":
+def cli():
+    """Command line entry point: run local indexing, or submit it to SLURM with -usecluster True."""
     args = parser.parse_args() 
     # load options now so slurm parameters are available for both paths
     if args.indexing_pars and os.path.exists(args.indexing_pars):
@@ -1056,10 +1060,6 @@ if __name__ == "__main__":
  
         print("\n[LOG] Completed. Full log saved to {}\n".format(logfile))
 
-    
 
-        
-        
-
-
-    
+if __name__ == "__main__":
+    cli()

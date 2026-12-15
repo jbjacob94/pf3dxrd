@@ -3,27 +3,48 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "pf3dxrd"              # Package name on PyPI
-version = "0.1"
-description = "processing scanning 3D X-ray diffraction data usinfg Friedel Pairs"
+name = "pf3dxrd"
+version = "0.1.0"
+description = "Processing scanning 3D X-ray diffraction data using Friedel pairs"
 readme = "README.md"
 authors = [{ name = "Jean-Baptiste Jacob", email = "jean-baptiste.jacob@esrf.fr" }]
 requires-python = ">=3.9"
 dependencies = [
+  # Friedel pair code (friedel_pairs, match_fpairs_s3dxrd) is only on this fork for now
+  "ImageD11 @ git+https://github.com/jbjacob94/ImageD11.git@master",
+  "numpy",
+  "scipy",
+  "matplotlib",
+  "matplotlib-scalebar",
+  "h5py",
+  "tqdm",
+  "numba",
+  "fast_histogram",
+  "scikit-image",
+  "orix",
+  "xfab",
   "diffpy.structure",
   "Dans_Diffraction",
-  "dill",
-  "ImageD11",
-  "orix",
-  "scipy",
-  "tqdm"
+  "healpy",
+  "interruptingcow",
 ]
+
+[project.optional-dependencies]
+# extra packages used by the notebooks only
+notebooks = [
+  "jupyterlab",
+  "ipywidgets",
+  "papermill",
+  "scikit-learn",
+  "uvw",
+]
+
+[project.scripts]
+pf3dxrd-local-indexing = "pf3dxrd.local_indexing:cli"
 
 [project.urls]
 Homepage = "https://github.com/jbjacob94/pf3dxrd/"
 Documentation = "https://github.com/jbjacob94/pf3dxrd/blob/master/README.md"
 
 [tool.setuptools.packages.find]
-where = ["."]
-include = ["pf3dxrd*"]
-exclude = ["data","NB_*"]
+where = ["src"]
