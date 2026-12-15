@@ -20,7 +20,7 @@ import ImageD11.sinograms.tensor_map as tensor_map
 import xfab
 
 from orix import data, io, plot as opl, quaternion as oq, vector as ovec
-from pf3dxrd.pf3dxrd import utils, crystal_structure, local_indexing, peak_mapping, orientation, refine_ubi
+from pf3dxrd import utils, crystal_structure, local_indexing, peak_mapping, orientation, refine_ubi
 
 """
 plot scanning 3DXRD outputs on a 2D pixelmap. 

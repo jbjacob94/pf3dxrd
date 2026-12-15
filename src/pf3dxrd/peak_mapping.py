@@ -11,7 +11,7 @@ from orix import quaternion as oq, vector as ovec
 import orix.vector as ovec, orix.quaternion as oq
 from orix.crystal_map import Phase
 
-from pf3dxrd.pf3dxrd import utils, crystal_structure, pixelmap
+from pf3dxrd import utils, crystal_structure, pixelmap
 
 
 

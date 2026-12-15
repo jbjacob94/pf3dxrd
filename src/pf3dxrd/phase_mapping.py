@@ -6,7 +6,7 @@ import multiprocessing
 import numpy as np, pylab as pl
 
 import ImageD11.refinegrains, ImageD11.columnfile, ImageD11.parameters
-from pf3dxrd.pf3dxrd import utils, peak_mapping, crystal_structure, pixelmap
+from pf3dxrd import utils, peak_mapping, crystal_structure, pixelmap
 
 # Process polyphasic scanning-3dxrd datasets. Map phases on a 2D pixel grid, finding the best match for each pixel among a pre-defined list of candidates
 # provided  as CIF files. Details in Jacob et al. (2024): 'Exploiting Friedel pairs to interpret scanning 3DXRD data from complex geological materials'

@@ -14,7 +14,7 @@ import ImageD11.refinegrains
 import ImageD11.unitcell
 import xfab
 from orix import data, io, plot as opl, quaternion as oq, vector as ovec
-from pf3dxrd.pf3dxrd import utils, crystal_structure
+from pf3dxrd import utils, crystal_structure
 
 
 

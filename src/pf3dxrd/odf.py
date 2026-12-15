@@ -29,7 +29,7 @@ import matplotlib.pyplot as plt
 
 import ImageD11.unitcell
 import orix.vector as ovec
-from pf3dxrd.pf3dxrd import crystal_structure
+from pf3dxrd import crystal_structure
 
 
 
