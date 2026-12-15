@@ -44,9 +44,10 @@ def colf_to_hdf( colfile, hdffile, save_mode='minimal', name=None, compression='
             Passed to h5py create_dataset.
         """
         # LIST OF COLUMNS TO SAVE AS INTEGERS / FLOATS. UPDATED FROM IMAGED11
-        INTS   = columnfile.INTS + ['xyi']              # store as np.int32 : max ~ 2.14e9
-        LONGINTS = ['fp_id', 'omega_pair_id', 'eta_pair_id']        # store as np.int64 : max ~ 9.22e18
-        SHORTINTS = ['h','k','l','xi','yi','phase_ids', 'grain_ids']  # store as np.int16 : max = 32768
+        # explicit dtypes keep large columnfiles small on disk and in memory
+        INTS   = columnfile.INTS + ['xyi', 'grain_ids']              # store as np.int32 : max ~ 2.14e9
+        LONGINTS = ['fp_id', 'quadruplet_id']                        # store as np.int64 : max ~ 9.22e18 (+ every column ending in 'pair_id')
+        SHORTINTS = ['h','k','l','xi','yi','phase_ids']              # store as np.int16 : max = 32767
         FLOATS = columnfile.FLOATS + ['sx', 'sy', 'fp_dist', 'r_dist', 'norm_intensity'] # store as np.float64
     
     
@@ -78,13 +79,12 @@ def colf_to_hdf( colfile, hdffile, save_mode='minimal', name=None, compression='
             cols = c.titles
         
         for t in cols:
-            if t in INTS:
-                if t in SHORTINTS:
-                    ty = np.int16
-                elif t in LONGINTS:
-                    ty = np.int64
-                else:
-                    ty = np.int32
+            if t in SHORTINTS:
+                ty = np.int16
+            elif t in LONGINTS or t.endswith('pair_id'):
+                ty = np.int64
+            elif t in INTS:
+                ty = np.int32
             else:
                 ty = np.float64
             # print "adding",t,ty
@@ -332,8 +332,9 @@ def select_subset(cf, rowinds=None, cols=None):
         
     else:
         # conver row indices to bool array
-        if np.max(rowinds) > 1:
-            assert rowinds.max() <= cf.nrows, 'max row index exceeds total row number'
+        rowinds = np.asarray(rowinds)
+        if rowinds.dtype != bool:
+            assert rowinds.max() < cf.nrows, 'max row index exceeds total row number'
             arr = np.full(cf.nrows,False)
             arr[rowinds] = True
             rowinds = arr
@@ -597,10 +598,10 @@ def compute_histogram(cf, datacol='tth', minval=0, maxval=20, step_size = 0.001,
     #Lorentz factor for intensity correction:  L( theta,eta ) = sin( 2*theta )*|sin( eta )| (Poulsen 2004) 
     if weight_by_intensity:
         weights = cf.sum_intensity[msk] * (np.exp( cf.ds[msk]*cf.ds[msk]*0.2 ) )
-        lf = refinegrains.lf(data_sel, cf.eta[msk])
+        lf = refinegrains.lf(cf.tth[msk], cf.eta[msk])   # Lorentz factor from two-theta, whatever datacol is
         weights *= lf
     else:
-        weights = np.ones(cf.nrows, dtype=float)
+        weights = np.ones(len(data_sel), dtype=float)
         
     hist, binedges = np.histogram(data_sel, weights=weights, bins=np.arange(minval, maxval, step_size), density=density)
     bincens = binedges[1:] - step_size / 2
@@ -658,7 +659,7 @@ def split_xy_chunks(cf,ds, nx, ny, doplot=True):
     if doplot:
         fpr = friedel_recon(cf, ds.ybinedges, ds.ybinedges,doplot=False, mask=None, weight_by_intensity=True, norm=True)
         pl.figure()
-        pl.pcolormesh(ds.ybinedges, ds.ybinedges,fpr, cmap='Greys_r')
+        pl.pcolormesh(ds.ybinedges, ds.ybinedges,fpr.T, cmap='Greys_r')
         pl.hlines(y = ybins[1:-1], xmin = min(xbins), xmax = max(xbins), colors='red', alpha=.8)
         pl.vlines(x = xbins[1:-1], ymin = min(ybins), ymax = max(ybins), colors='red', alpha=.8)
         pl.xlabel('x mm')
@@ -737,7 +738,8 @@ def iradon_recon(cf, obins, ybins, mask=None, doplot=True, weight_by_intensity=T
         r = np.where(r <= rmax, r/rmax, 1)
 
     print(sino.shape, r.shape)
-    
+
+    f = None
     if doplot is True:
         f, a = pl.subplots(1,2, figsize=(10,5), constrained_layout=True)
         a[0].pcolormesh( obins, ybins, sino, **kwargs);
@@ -745,7 +747,8 @@ def iradon_recon(cf, obins, ybins, mask=None, doplot=True, weight_by_intensity=T
         a[0].set_xlabel('omega')
         a[0].set_title('sinogram')
 
-        a[1].imshow(r, **kwargs);
+        # r is in ImageD11 reconstruction order (X, -Y): show it as TensorMap.plot (x right, y up)
+        a[1].imshow(np.flip(r, 1).T, origin='lower', **kwargs);
         a[1].set_xlabel('x')
         a[1].set_ylabel('y')
         a[1].set_title('iradon reconstruction')
@@ -778,7 +781,7 @@ def friedel_recon(cf, xbins, ybins, doplot=True, mask=None, weight_by_intensity=
     Returns
     -------
     r : ndarray
-        Image. Returned as (fig, r) if doplot.
+        Image, shape (len(xbins)-1, len(ybins)-1), indexed r[x, y]. Returned as (fig, r) if doplot.
     """
     if mask is None :
         mask=np.full(cf.nrows,True)
@@ -793,14 +796,14 @@ def friedel_recon(cf, xbins, ybins, doplot=True, mask=None, weight_by_intensity=
                                       weights = weights,   # gives more weight to peaks with high intensity
                                       range = [[xbins[0], xbins[-1]],
                                                [ybins[0], ybins[-1]]],
-                                      bins = (len(xbins), len(ybins)) );
+                                      bins = (len(xbins)-1, len(ybins)-1) );   # r[x, y], one bin per pair of edges
     if norm is True:
         r = r / r.max()
     
     if doplot is True:
         f = pl.figure(figsize=(5,5))
         ax = f.add_subplot(111)
-        ax.pcolormesh(xbins, ybins, r, **kwargs);
+        ax.pcolormesh(xbins, ybins, r.T, **kwargs);   # x right, y up (as TensorMap.plot)
         ax.set_ylabel('y mm')
         ax.set_xlabel('x mm')
         ax.set_title('Friedel pairs reconstruction')
