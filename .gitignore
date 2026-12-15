@@ -1,26 +1,34 @@
-# Ignore Python cache
+# Python cache and build artefacts
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
+build/
+dist/
+*.egg-info/
+.pytest_cache/
 
-# Ignore virtual environments
+# Virtual environments
 .venv/
+venv/
 env/
 
-# Ignore Jupyter notebook checkpoints
+# Jupyter checkpoints
 .ipynb_checkpoints/
 
-# Ignore local data files
-data/
-sandbox/
+# Local data and results
 *.h5
 *.csv
 
-# Ignore temporary logs or debug files
+# Sandbox: local experiments, not tracked, except notebooks kept on purpose
+sandbox/*
+!sandbox/fp4b_Grain_mapping_DBSCAN.ipynb
+
+# Logs and temporary files (including SLURM job output)
 *.log
 *.tmp
+slurm-*.out
 
-# Ignore OS or IDE metadata
+# OS and editor metadata
 .DS_Store
 *.swp
 .vscode/
+.idea/
