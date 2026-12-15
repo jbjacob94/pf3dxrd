@@ -92,7 +92,7 @@ class Options:
     -----
     Indexing: hkltol1, hkltol2 (hkl tolerance for indexing and refinement),
     useIntensity, minpks, maxpks, frac_strong, minpks_prop, nrings, max_mult,
-    ds_tol, cosine_tol, px_kernel_size, symmetry, symmetrize_ubi.
+    ds_tol, cosine_tol, px_kernel_size, symmetry, symmetrize_ubi, drlv2_max.
     Parallel run: chunksize, ncpu. SLURM: slurm_partition, slurm_mem_G,
     slurm_time, slurm_cpus. sym, unitcell, flipmats and ncpu are set at run
     time and not saved (flipmats is saved if set).
@@ -118,6 +118,7 @@ class Options:
         self.chunksize      = 20        # chunk size for ProcessPoolExecutor
         self.symmetry       = 'cubic'   # symmetry: must be one of ['cubic', 'hexagonal', 'trigonal', 'rhombohedralP', 'trigonalP', 'tetragonal', 'orthorhombic', 'monoclinic_c', 'monoclinic_a', 'monoclinic_b', 'triclinic']
         self.symmetrize_ubi = True      # If True, return the symmetry-reduced ubi for the given symmetry.
+        self.drlv2_max      = 0.1       # max drlv2: pixels above are reset to default values in update_xmap (main)
  
         # ---- Derived or system-dependent parameters ----
         self.unitcell = None
@@ -149,7 +150,7 @@ class Options:
             d['flipmats'] = [np.asarray(m).tolist() for m in self.flipmats]
         return d
 
-    def save(self, path="indexing_pars.json"):
+    def save(self, path="indexing_options.json"):
         """Save the options to a JSON file."""
         with open(path, "w") as f:
             json.dump(self.to_dict(), f, indent=4)
@@ -738,8 +739,8 @@ def pixel_ubi_fit(args, loginfo=False):
         return default_output
     
     # loop through rings and try to match ubis
-    for j, r1 in enumerate(rings[::-1]):
-        for r2 in rings[j:-1]:
+    for j, r1 in enumerate(rings):    # all pairs of distinct rings: (a,b), (a,c), (b,c)
+        for r2 in rings[j+1:]:
             ind.ring_1 = r1
             ind.ring_2 = r2
             ind.find()
@@ -967,7 +968,7 @@ def update_xmap(xmap, xyi_selec, results, pname, drlv2_max = 0.1, overwrite = Tr
     #####################################################################
     print('extracting results...')
     UBI    =  np.array([results[px][0] for px in xyi_selec])
-    nindx  =  np.array([results[px][1] for px in xyi_selec])
+    nindx  =  np.nan_to_num(np.array([results[px][1] for px in xyi_selec], dtype=float), nan=-1).astype(np.int32)  # failed pixels: nan -> -1
     drlv2  =  np.array([results[px][2] for px in xyi_selec])
     compl  =  np.array([results[px][3] for px in xyi_selec])
     Iindx  =  np.array([results[px][4] for px in xyi_selec]) 
@@ -1057,7 +1058,7 @@ def main():
     fig.savefig(fname)
  
     # --- Update maps and finalize
-    update_xmap(xmap, xyi_selec, results, args.pname, drlv2_max=0.1, overwrite=True)
+    update_xmap(xmap, xyi_selec, results, args.pname, drlv2_max=OPTS.drlv2_max, overwrite=True)
  
     print('\n=============================')
     print('Make plots and save')
