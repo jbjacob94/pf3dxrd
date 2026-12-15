@@ -133,7 +133,9 @@ def cluster_by_hkl(gvecs, intensities, ubi):
     """
     # Compute integer hkl indices for each g-vector
     hkls = np.round(ubi @ gvecs.T)
-    hklindx = (10000 * hkls[0] + 100 * hkls[1] + hkls[2]).astype(np.int64)
+    # exact unique key per hkl (|h|, |k|, |l| < 512)
+    hi = hkls.astype(np.int64) + 512
+    hklindx = (hi[0] << 20) | (hi[1] << 10) | hi[2]
 
     #  Sort by hkl index to bring identical hkl values together
     order = np.argsort(hklindx)
@@ -246,16 +248,13 @@ def score_and_refine(ubi, gvecs, intensities, cs=None, hkl_tol=0.1,
         completeness = I_indexed / Itot
         return ubi, nindx, drlv2_mean, completeness, I_indexed, np.nan, True
 
-    # merge g-vectors by unique hkl
-    gvecs_merged, _, Isum, Imean = cluster_by_hkl(gvecs[gv_mask], intensities[gv_mask], ubi)
+    def _merged(u, mask):
+        # merge g-vectors by unique hkl, then re-filter on merged g-vectors
+        gv_m, _, I_sum, I_mean = cluster_by_hkl(gvecs[mask], intensities[mask], u)
+        hkl_u, drlv2_m, mask_m = _compute_hkl_residuals(u, gv_m, hkl_tol)
+        return gv_m, I_sum, I_mean, hkl_u, drlv2_m, mask_m
 
-    # re-filter on merged g-vectors
-    hkl_uniqs, drlv2_m_all, gv_mask_m = _compute_hkl_residuals(ubi, gvecs_merged, hkl_tol)
-
-    nindx_m      = int(gv_mask_m.sum())
-    drlv2_mean   = drlv2_m_all[gv_mask_m].mean()
-    I_indexed    = Isum[gv_mask_m].sum()
-    completeness = I_indexed / Itot
+    gvecs_merged, Isum, Imean, hkl_uniqs, drlv2_m_all, gv_mask_m = _merged(ubi, gv_mask)
 
     if refine:
         success, ubi_out = _refine_ubi(
@@ -266,12 +265,22 @@ def score_and_refine(ubi, gvecs, intensities, cs=None, hkl_tol=0.1,
         )
         if not success:
             return ubi, np.nan, np.nan, np.nan, np.nan, np.nan, False
+        # metrics of the refined UBI
+        _, _, gv_mask = _compute_hkl_residuals(ubi_out, gvecs, hkl_tol)
+        if gv_mask.sum() < 3:
+            return ubi, np.nan, np.nan, np.nan, np.nan, np.nan, False
+        gvecs_merged, Isum, Imean, hkl_uniqs, drlv2_m_all, gv_mask_m = _merged(ubi_out, gv_mask)
     else:
         ubi_out, success = ubi, True
 
+    nindx_m      = int(gv_mask_m.sum())
+    drlv2_mean   = drlv2_m_all[gv_mask_m].mean() if nindx_m > 0 else np.nan
+    I_indexed    = Isum[gv_mask_m].sum()
+    completeness = I_indexed / Itot
+
     if useIntensity:
-        sF     = cs.str_dans.Scatter.new_structure_factor(hkl_uniqs)
-        Icalc  = np.abs(sF)
+        sF     = cs.str_dans.Scatter.new_structure_factor(hkl_uniqs[gv_mask_m])   # same peaks as Imean[gv_mask_m]
+        Icalc  = np.abs(sF)**2   # intensity ~ |F|^2
         Iscore = float(np.corrcoef(Imean[gv_mask_m], Icalc)[0, 1]) if nindx_m > 2 else np.nan
     else:
         Iscore = np.nan
@@ -287,11 +296,13 @@ def score_and_refine(ubi, gvecs, intensities, cs=None, hkl_tol=0.1,
 _worker_cf  = None
 _worker_cs  = None
 _worker_kw  = None   # score_and_refine kwargs (hkl_tol, mergeHKL, useInts)
+_worker_xyi = None   # cf.xyi as int, converted once per worker
 
 def _init_refine_worker(cf, cs, score_kw):
     """Store the peakfile, phase and score_and_refine options in the worker process."""
-    global _worker_cf, _worker_cs, _worker_kw
+    global _worker_cf, _worker_cs, _worker_kw, _worker_xyi
     _worker_cf = cf
+    _worker_xyi = cf.xyi.astype(int)
     _worker_cs = cs
     _worker_kw = score_kw
 
@@ -315,7 +326,7 @@ def _refine_one_pixel(args):
     px, ubi, kernel_size = args
     default = (np.full((3,3), np.nan), np.nan, np.nan, np.nan, np.nan, np.nan)
 
-    s = peak_mapping.pks_from_px(_worker_cf.xyi.astype(int), px, kernel_size)
+    s = peak_mapping.pks_from_px(_worker_xyi, px, kernel_size)
     if len(s) < 3:
         return px, *default
 
@@ -339,8 +350,7 @@ def _refine_one_grain(g, debug=False):
     default = (np.full((3,3), np.nan), np.nan, np.nan, np.nan, np.nan, np.nan)
 
     if not hasattr(g,'pksindx'):
-        raise AttributeError(
-            "grain {gid} has no attribute 'pksindx'. Skip it".format(gid=g.gid))
+        print("grain {gid} has no attribute 'pksindx': skipped".format(gid=g.gid))
         return g
 
     gv = np.column_stack([_worker_cf.gx[g.pksindx],
