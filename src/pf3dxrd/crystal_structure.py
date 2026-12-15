@@ -55,7 +55,7 @@ class CS:
         if pid < 0:
             self.color = 'k'
         else:
-            self.color = pl.matplotlib.cm.tab10.colors[pid]        
+            self.color = pl.matplotlib.cm.tab10.colors[pid % 10]
         
         if self.cif_path is not None:
             self.add_data_from_cif(self.cif_path)
@@ -196,11 +196,9 @@ class CS:
         self.cif_path = cif_path
         
         # load with Dans_diffraction and diffpy.structure 
-        try:
-            self.str_dans = dif.Crystal(self.cif_path)
-            self.str_diffpy = diffpy.structure.loadStructure(self.cif_path, fmt='cif')
-        except:
-            print(self.name, 'No cif file found, or maybe it is corrupted')
+        # errors propagate: Pixelmap.load_from_hdf5 catches them and falls back to the cif copy saved in the h5 file
+        self.str_dans = dif.Crystal(self.cif_path)
+        self.str_diffpy = diffpy.structure.loadStructure(self.cif_path, fmt='cif')
     
         # symmetry info (space group nb + name) + unit cell
         self.spg = self.str_dans.Symmetry.spacegroup_name().split(' ')[0]
@@ -316,10 +314,9 @@ class CS:
         Sets `self.strong_peaks` = [tth_list, intensity_list].
         """
         
-        try:
-            tth, I = self.powder_spec[0], self.powder_spec[1]
-        except:
-            print('No spectrum data. Compute powder spectrum first')
+        if not hasattr(self, 'powder_spec'):
+            raise AttributeError('No powder spectrum. Run compute_powder_spec first')
+        tth, I = self.powder_spec[0], self.powder_spec[1]
         
         pksindx, pksI = scipy.signal.find_peaks(I, height=Imin, prominence=prominence)
         pks = tth[pksindx].tolist()
@@ -332,7 +329,7 @@ class CS:
         # take only the most intense peaks
         if len(pks_sorted) > Nmax:
             pks_sorted = pks_sorted[:Nmax]
-            pksI_sorted = pks_sorted[:Nmax]
+            pksI_sorted = pksI_sorted[:Nmax]
     
         self.strong_peaks = [pks_sorted, pksI_sorted]
         
