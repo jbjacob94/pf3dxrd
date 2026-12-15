@@ -370,7 +370,7 @@ def plot_pole_figures_grid(densities, nsides, miller_list, ncols=None,
         kwargs['vmin'] = vmin
     if 'vmax' not in kwargs:
         kwargs['vmax'] = vmax
-    level_bounds = np.linspace(vmin, vmax, levels + 1)
+    level_bounds = np.linspace(kwargs['vmin'], kwargs['vmax'], levels + 1)
 
     fig, axes = plt.subplots(nrows, ncols,
                               figsize=(panel_size * ncols, panel_size * nrows))
@@ -398,8 +398,8 @@ def plot_pole_figures_grid(densities, nsides, miller_list, ncols=None,
     return fig, axes
 
 def miller_to_str(miller_tuple):
-    """Format Miller indices as a string, e.g. (1, 1, 0) -> '{1 1 0}'."""
-    return "{" + " ".join(str(int(m)) for m in miller_tuple) + "}"
+    """Format Miller indices of a direction as a string, e.g. (1, 1, 0) -> '<1 1 0>'."""
+    return "<" + " ".join(str(int(m)) for m in miller_tuple) + ">"
 
 
 # --------------------------------------------------------------------------
