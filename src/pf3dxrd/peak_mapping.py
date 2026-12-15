@@ -26,6 +26,13 @@ def xyi(xi, yi):
     return int(xi+10000*yi)
 
 
+def xyi_inv(xyi):
+    """ converts xyi index to (xi,yi) pixel coordinates"""
+    xi = xyi % 10000
+    yi = xyi // 10000
+    return xi, yi
+
+
 def add_pixel_labels(cf, ds, y0=None):
     """
     Compute pixel coordinates (xi,yi) and pixel index (xyi) for each peak in a peakfile cf, using (sx,sy) coordinates in sample space. 
@@ -53,6 +60,38 @@ def add_pixel_labels(cf, ds, y0=None):
     cf.addcolumn( xyi.astype(int), 'xyi')   # do not use np.uint32, for some reasons it is 100x slower when running np.searchsorted
     
     
+def sorted_xyi_inds(cf):
+    """ 
+    Runs np.searchsorted on xyi column in cf. Make sure cf is sorted by xyi before. 
+    
+    Output constains the list of first index positions (inds) of each unique xyi value. 
+    e.g: xyi = [0,0,0,1,1,2,3,3,4,4,4] -> inds = [0,3,5,6,8,10]. This allows to quickly find all peaks with
+    the same xyi index in cf (ie all peaks from the same pixel), which are between positions inds[i] and inds[i+1] in the
+    sorted xyi array.
+    
+    Args: 
+    --------
+    cf : imageD11 columnfile, with xyi column
+    
+    Returns:
+    --------
+    xyi_uniq (np.array): unique xyi indices in cf.xyi
+    inds (np.array): first index position of each unique value xyi_uniq in cf.xyi 
+    """
+    
+    assert 'xyi' in cf.titles, 'xyi has not been computed. Run add_pixel_labels first'
+    
+    if not cf.sortedby == 'xyi':
+        print('sorting peakfile by xyi...')
+        cf.sortby('xyi')
+    
+    xyi_uniq = np.unique(cf.xyi).tolist()
+    inds = np.searchsorted(cf.xyi, xyi_uniq)
+    inds = np.append(inds, cf.nrows)  
+    return xyi_uniq, inds
+
+
+
 def pks_inds(sorted_xyi_array, xyi_list, check_list = False):
     """
     find all peaks belonging to a list of pixels, defined by their xyi index. Useful for peak selection over large 

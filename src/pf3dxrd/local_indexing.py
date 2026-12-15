@@ -25,9 +25,19 @@ import ImageD11.grain
 import ImageD11.sym_u
 from  ImageD11 import friedel_pairs
 
-from pf3dxrd import utils, pixelmap, crystal_structure, peak_mapping, refine_ubi
+from pf3dxrd import utils, pixelmap, peak_mapping, refine_ubi
+
 
 from interruptingcow import timeout
+
+@contextmanager
+def suppress_stdout():
+    saved_stdout = sys.stdout
+    sys.stdout = open(os.devnull, 'w')
+    try:
+        yield
+    finally:
+        sys.stdout = saved_stdout
 
 @contextmanager
 def log_to_file(logfile_path):
@@ -486,7 +496,7 @@ def run_indexing_parallel(argslist, gv_to_index, OPTS, parfile, cs):
     utils.update_colf_cell(to_index_local, cs.cell, cs.spg, cs.lattice_type, mute=True)
     wl = to_index_local.parameters.get('wavelength')
     cs.str_dans.Scatter.setup_scatter(scattering_type='xray',
-                                      energy_kev=crystal_structure.X_ray_energy(wl))
+                                      energy_kev=utils.get_Xray_energy(wl))
  
     size_mb = utils.get_colf_size(to_index_local, disp=False)
     print('to_index ready: {} rows, {:.2f} MB'.format(to_index_local.nrows, size_mb))
@@ -557,7 +567,7 @@ def indexing_context(parfile, to_index_obj, cs_obj):
     utils.update_colf_cell(to_index, cs.cell, cs.spg, cs.lattice_type, mute=True)
     wl = to_index.parameters.get('wavelength')
     cs.str_dans.Scatter.setup_scatter(scattering_type='xray',
-                                      energy_kev=crystal_structure.X_ray_energy(wl))
+                                      energy_kev=utils.get_Xray_energy(wl))
     
     ImageD11.cImageD11.cimaged11_omp_set_num_threads(1)
     

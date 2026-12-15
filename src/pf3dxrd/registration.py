@@ -159,6 +159,20 @@ def _rotation_matrix_z(theta_deg):
                       [0.0, 0.0, 1.0]])
 
 
+def apply_rotation_to_U__(U, theta_deg, U_convention='crystal_to_lab'):
+    """
+    Rotate every orientation matrix in `U` (..., 3, 3) by Rz(theta_deg)
+    (physical sample rotation about the vertical/beam-normal axis).
+    """
+    Rz = _rotation_matrix_z(theta_deg)
+    if U_convention == 'crystal_to_lab':
+        return np.einsum('ij,...jk->...ik', Rz, U)
+    elif U_convention == 'lab_to_crystal':
+        return np.einsum('...ij,jk->...ik', U, Rz.T)
+    else:
+        raise ValueError("U_convention must be 'crystal_to_lab' or 'lab_to_crystal'")
+
+
 def apply_rotation_to_U(U, theta_deg, symmetry, U_convention='crystal_to_lab',
                         reduce=True):
     """

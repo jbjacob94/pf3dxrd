@@ -163,6 +163,14 @@ class PhaseMapper:
     ##########################################################################################
     ##########################################################################################
         
+    def add_phases_from_pixelmap(self):
+        """ Inherit phases from self.pixelmap if they have already been defined there """
+        for pname in self.pixelmap.phases.pnames:
+            if pname == 'notIndexed':
+                continue
+            self.phases.add_phase(pname, self.pixelmap.phases.get(pname))
+            
+    
     def find_strongest_bragg_peaks(self, pname, min_tth=0, max_tth=25, Nmax = 30, Imin=0.1, prominence = 0.1, doplot=False):
         """ 
         Simulate powder spectrum (Intensity vs two-theta) and find the N-stongest Bragg peaks for phase "pname". 
@@ -364,6 +372,31 @@ class PhaseMapper:
         print(xmap) 
     
     
+    def get_stats_raw_masks(self):
+        """ print fraction of intensity / nb of peaks in each phase mask """
+        titles = self.phases.pnames+ ['overlap','assigned']
+        stats_dict = {t:[] for t in titles}
+    
+        print('peak fractions in raw selection masks \n----------') 
+        for t in titles:
+            mask = self.peakfile.getcolumn(t)
+            pks_frac = np.count_nonzero(mask) / self.npks
+            print(f'{t}: {pks_frac:.4f}')  # prop of peaks assigned to this phase
+            stats_dict[t].append(pks_frac)
+    
+        print('====================')
+        print('fraction of total intensity in masks \n----------')
+    
+        sumItot = np.sum(self.peakfile.norm_intensity)
+        for t in titles:
+            mask = self.peakfile.getcolumn(t)
+            Ints_frac = np.sum(self.peakfile.norm_intensity[mask]) / sumItot
+            print(f'{t}: {Ints_frac:.4f}')  # prop of peaks assigned to this phase
+            stats_dict[t].append(Ints_frac)
+                           
+        self.stats_phase_masks = stats_dict
+        
+        
     def get_stats_labeled_peaks(self):
         """ print fraction of intensity / nb of peaks for each phase after phase mapping has run"""
         titles = self.phases.pnames+ ['assigned']
@@ -440,6 +473,46 @@ class PhaseMapper:
         pl.xlim(minval, maxval)
     
     
+        
+    def plot_tth_histogram(self, min_tth, max_tth, tth_step = 0.001,
+                            show_theorytth = True,
+                            mask=None):
+            
+        """
+        plot histogram of corrected 2-theta over the selected range 
+        
+        Args:
+        -------
+        min_tth, max_tth   : 2-theta range over which histogram is computed
+        tth_step           : increment fro 2-theta bins
+        show_non_corrected : if True, alqo plots histogram of non-corrected 2-theta
+        show_theorytth     : if True, add ticks marking the position of computed Bragg peaks for each phase
+        mask (bool)        : custom boolean mask to select a subset of peaks in peakfile. must be the same length as columns in peakfile 
+        """ 
+            
+            
+        fig = pl.figure(figsize=(10,5))
+            
+        # tth plot
+        h, b, _ = utils.compute_tth_histogram(self.peakfile, use_tthc=False,
+                                            tthmin = min_tth, tthmax = max_tth, tth_step = tth_step,
+                                            mask=mask, density=True)
+            
+        pl.plot(b, h, '-', lw=.8, label='tth histogram')
+            
+        # add theoretical Bragg peaks from stored phases
+        if show_theorytth:
+            colors = pl.matplotlib.cm.tab10.colors
+            
+            for i, pname in enumerate(self.phases.pnames):
+                cs = self.phases.get(pname)
+                pl.vlines(cs.strong_peaks[0], ymin=-0.1 * h.max(), ymax=0, colors = colors[i+2], label=cs.name)
+                
+        pl.legend(loc='upper left')
+        pl.xlabel('2-theta deg')
+        pl.ylabel('probability density')
+        pl.xlim(min_tth, max_tth)
+        
         
     def plot_tth_eta(self, min_tth=0, max_tth=25,
                             show_theorytth = True,

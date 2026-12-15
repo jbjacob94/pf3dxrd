@@ -17,7 +17,7 @@ import ImageD11.unitcell
 import ImageD11.sinograms.tensor_map as tensor_map
 
 from orix import plot as opl, quaternion as oq, vector as ovec
-from pf3dxrd import crystal_structure, peak_mapping, orientation, refine_ubi
+from pf3dxrd import crystal_structure, local_indexing, peak_mapping, orientation, refine_ubi
 
 """
 plot scanning 3DXRD outputs on a 2D pixelmap. 
@@ -251,6 +251,119 @@ class Pixelmap:
             return gsel
         
         
+        def add_prop(self, prop, grain_ids, val):
+            """ add new property to a grain.
+            prop : name for new property to add
+            val  : value of new property"""
+            g = self.dict[grain_ids]
+            setattr(g, prop, val)
+        
+                     
+        def plot_grains_prop(self, prop, s_factor=10, autoscale=False, percentile_cut=[5,95], out=False, **kwargs):
+            """ Make scatter plot of grains colored by selected scalar property, where (x,y) is grain centroid position
+            and s is grainsize. 
+            
+            Args:
+            ---------
+            prop (str)    : a scalar grain property (e.g. "grains size", "GOS", etc.). 
+                            If prop="strain" or prop="stress", all strain /stress components will be combined
+                            in a single plot.
+            
+            s_factor   : scaling factor to adjust spot size on the scatter plot. size = grainsize / s_factor
+            autoscale  : (bool) automatically adjust color scale to distribution for each strain / stress component.
+            Default is False
+            percentile_cut [low,up]: percentile thresholds to cut distribution and adjust colorbar limits (with autoscale)
+            out (bool) : return figure. Default is False
+            
+            **kwargs : additional keyword arguments for plotting
+            """
+            
+            try:
+                cen = self.get_all('centroid')
+                gs = self.get_all('grainsize')
+            except:
+                print('missing grainSize or centroid position')
+                return
+            
+            if prop not in 'strain,stress'.split(','): 
+                assert np.all( [hasattr(g, prop) for g in self.glist] )
+                colorsc = self.get_all(prop) # color scale defined by selected property
+        
+                fig = pl.figure(figsize=(6,6))
+                ax = fig.add_subplot(111, aspect='equal')
+                ax.set_axis_off()
+                sc = ax.scatter(cen[:,0], cen[:,1], s = gs/s_factor, c = colorsc, **kwargs)
+                ax.set_title(prop)
+                cbar = pl.colorbar(sc, ax=ax, orientation='vertical', pad = 0.05, shrink=0.65)
+                cbar.formatter.set_powerlimits((-1, 1)) 
+            
+            else:
+                vals = self.get_all(prop)
+                if prop == 'strain':
+                    titles = 'e11,e22,e33,e23,e13,e12'.split(',')
+                else:
+                    titles = 's11,s22,s33,s23,s13,s12'.split(',')
+                
+                fig, ax = pl.subplots(2,3, figsize=(10,7), sharex=True, sharey=True)
+                ax = ax.flatten()
+                
+                for i, (a,t) in enumerate(zip(ax, titles)):
+                    a.set_aspect('equal')
+                    a.set_axis_off()
+                    x = vals[:,i]
+                    low, up = np.percentile(x, (percentile_cut[0],percentile_cut[1]))
+    
+                    # plots
+                    if autoscale:
+                        norm=pl.matplotlib.colors.CenteredNorm(vcenter=np.median(x), halfrange=up)
+                        sc = a.scatter(cen[:,0], cen[:,1], s = gs/s_factor, c = x, norm=norm, **kwargs)
+                    else:
+                        sc = a.scatter(cen[:,0], cen[:,1], s = gs/s_factor, c = x, **kwargs)
+                    a.set_title(t)
+            
+                    # colorbar
+                    cbar = pl.colorbar(sc, ax=a, orientation='vertical', pad=0.04, shrink=0.65)
+                    cbar.formatter.set_powerlimits((-1, 1)) 
+            
+            # Adjust layout
+            fig.tight_layout()
+            fig.suptitle('grain scatterplot - '+prop, y=1.0)
+                    
+            if out:
+                return fig
+            
+            
+            
+        def hist_grains_prop(self, prop, percentile_cut=[2,98], nbins = 100, out=False, **kwargs):
+            """ plot histogram of selected grains property. 
+            Args:
+            --------
+            prop (str): scalar grain property (e.g "GOS", "grainsize").
+            percentile_cut [low,up]: percentile thresholds to trim distribution and adjust histogram width
+            nbins (int) : number of bins in histogram
+            out (bool): return figure """
+            
+            assert np.all( [hasattr(g, prop) for g in self.glist] )
+            x = self.get_all(prop) 
+            low, up = np.percentile(x, (percentile_cut[0],percentile_cut[1]))
+            bins = np.linspace(low,up, nbins)
+        
+            fig = pl.figure(figsize=(6,6))
+            ax = fig.add_subplot(111)
+            h = ax.hist(x, bins, **kwargs)
+            ax.vlines(np.median(x), ymin=0, ymax=h[0].max(), colors='r', label='median')
+            ax.set_xlim(low, up)
+            ax.set_title(prop)
+            
+            # Adjust layout
+            fig.tight_layout()
+            fig.suptitle('distribution - '+prop, y=1.0)
+            
+            if out:
+                return fig
+
+                
+
     # methods
     ###########################################################################
     def add_data(self, data, datacolname):
@@ -258,6 +371,14 @@ class Pixelmap:
         preferentially use numpy array or ndarray of shape(nx*ny,n), but lists may work as well"""
         assert len(data) == self.grid.nx * self.grid.ny
         setattr(self, datacolname, data)
+        
+        
+        
+    def rename_data(self, oldname, newname):
+        """ rename data column """
+        data = self.__getattribute__(oldname)
+        setattr(self, newname, data)
+        delattr(self, oldname)
         
         
         
@@ -338,6 +459,31 @@ class Pixelmap:
         setattr(self, datacolname, dat)
     
             
+    def update_grains_pxindx(self, mask=None, update_map=False):
+        """ update grains pixel masks (pxindx / xyi_indx in grain properties), according to criterions defined in mask.
+        Allows to remove bad pixels (large misorientation, low npks indexed, high drlv2, etc.) from grain masks. 
+        
+        Args:
+        --------
+        mask: bool array of same shape as data columns (grid.nx*grid.ny,) to filter bad pixels
+        update_map: if True, grain_ids in pixelmap will also be updated. Default is False
+        """
+        
+        if mask is None:
+            mask = np.full(self.xyi.shape, True)
+    
+        assert mask.shape == self.xyi.shape # make sure mask is the good size
+    
+        for gi,g in tqdm.tqdm(zip(self.grains.gids, self.grains.glist)):
+            gm = np.all([mask, self.grain_ids==gi], axis=0)  # select pixels for each grain
+            g.pxindx = np.argwhere(gm)[:,0].astype(np.int32)  # reassign pxindx
+            g.xyi_indx = self.xyi[g.pxindx].astype(np.int32)    # pixel labeling using XYi indices. needed to select peaks from cf
+        # update grain ids
+        if update_map:
+            self.grain_ids[~mask] = -1
+        
+        
+        
     def filter_by_phase(self, pname):
         """ Returns a new map containing only the selected phase. Makes a deep copy of the pixelmap obj and reinitialize
         all pixels not corresponding to the selected phase. Also update h5name in new pixelmap, to avoid overwriting the former file
@@ -568,6 +714,39 @@ class Pixelmap:
         stats, fig = refine_ubi.compute_refinement_stats(results)
         return stats
     
+    
+    
+    def refine_px_ubis(self, pname, cf, UBI_col='UBI', hkl_tol=0.1, useInts=False,
+                       kernel_size=1, ncpu = 1, chunksize=50):
+        """
+        Run the refinement part of indexing over all pixels of the selected phase.
+        Updates UBI, U and indexing metrics in pixelmap. 
+
+        Args:
+        --------
+        pname    : str, phase name. must be in self.phases
+        cf       : ImageD11 columnfile. must be sorted by xyi indices
+        UBI_col  : str, UBI column name
+        hkl_tol  : float; hkl tolerance for refinement
+        useInts  : bool (default: False); computes intensity correlation if True
+        kernel_size : kernel size for peak selection arround the central pixel. odd integer >=1.
+        ncpu, chunksize:  parallelization options. number of workers / chunk size passed to each process
+        """
+        # pixel selection
+        cs = self.phases.get(pname)
+        pid = cs.phase_id
+        
+        sel = self.get_phase_mask(pname)
+        pxlist = self.xyi[sel]
+        UBIs = self.get(UBI_col)[sel]
+
+        # run refinement
+        res = refine_ubi.refine_px_ubis(cf, pxlist, UBIs, ncpu, chunksize, hkl_tol,
+                                        cs, useInts, mergeHKL, kernel_size)
+
+        local_indexing.update_xmap(self, pxlist, res, pname, drlv2_max = 1, overwrite = False)        
+        stats, fig = refine_ubi.compute_refinement_stats(res)
+        return stats, fig
     
     
     def calcGrains(self, pname, Ucol='U', threshold_deg=10, min_grain_size=3, update_grain_ids = True):
@@ -926,6 +1105,56 @@ class Pixelmap:
             
         
     ## To remove: replace with function to compute distribution + summary statistics for a selected property of the map    
+    def hist_strain_stress(self, datacolname, percentile_cut=[2,98], nbins=100, save=False, out=False, **kwargs):
+        """ plot histogram for all components of strain / stress tensor (voigt notation)
+        
+        Args: 
+        --------
+        datacolname (str)    : name of data array. data in self.datacolname must be a Nx6 array with strain / stress components
+                         in the following order: e11, e22, e33, e23, e13, e12
+        percentile_cut : percentile thresholds ([low,up]) to cut distribution and adjust histogram width Default is [2,98]
+        save (bool)    : save plot (default is False)
+        nbins (int)    : number of bins in the histogram. Default is 100
+        out (bool)     : return figure as output (default is False)
+        kwargs (dict)  : keyword arguments """ 
+        
+        data_array = self.get(datacolname)
+        # figures layout
+        fig, ax = pl.subplots(2,3, figsize=(10,6))
+        ax = ax.flatten()
+        
+        if any(['strain' in datacolname, 'eps' in datacolname]):
+            titles = 'e11,e22,e33,e23,e13,e12'.split(',')
+            main_title = 'strain_components_histogram'
+            if 'voigt' in datacolname:
+                data_array = data_array * np.array([1,1,1,1/2,1/2,1/2])
+        elif any(['stress' in datacolname, 'sigma' in  datacolname]):
+            titles = 's11,s22,s33,s23,s13,s12'.split(',')
+            main_title = 'stress_components_histogram'
+        else:
+            print('data name not recognized. Should contain either "strain"/"eps" or "stress"/"sigma"')
+            return
+          
+        for i, (a,t) in enumerate(zip(ax, titles)):
+            x = data_array[:,i]
+            x_c = x[x != float('inf')]
+            low, up = np.percentile(x_c, (percentile_cut[0],percentile_cut[1]))
+            bins = np.linspace(low, up, nbins)
+            h = a.hist(x_c, label=t, bins=bins, **kwargs)
+            a.vlines(x=np.median(x_c), ymin=0, ymax=h[0].max(), colors='r', label='median')
+            a.set_title(t)
+            a.set_xlim(low,up)
+            a.ticklabel_format(style='sci', axis='x', scilimits=(0,0))
+            a.legend(loc='upper left', fontsize=7)
+                
+        fig.tight_layout()
+        fig.suptitle(f'{main_title} – {self.dsname}', y=1.0)
+        if save:
+            self.saveplot(fig, main_title)
+        if out:
+            return fig
+            
+
     def get_ipf_orientations(self, phase, datacolname='U', ipf_directions = [(0,0,1)], ellipsoid=False, smooth = False, smooth_kernel_size = 3, smooth_threshold = 90):
         """get IPF maps in selected sample directions, entered as a list of (x,y,z) tuples. Returns dictionnary of rgb maps for each direction.
         If ipf_direction is set to 'xyz' (str), returns ipf colors in orthogonal xyz sample basis."""

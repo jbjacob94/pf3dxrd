@@ -304,6 +304,29 @@ def load_CS_from_cif(cif_path, name='', pid = -1):
 
 
 
+def cif_to_str(file_path):
+    """ Reads a cif file line by line and returns the content as a string """
+    try:
+        with open(file_path, 'r') as file:
+            cif_str = file.read()
+    except FileNotFoundError:
+        print(f"Error: File '{file_path}' not found.")
+        return None
+    return cif_str
+
+
+
+def str_to_cif(file_content, output_file_path):
+    """ Writes a cif string to a file, respecting line breaks. """
+    try:
+        with open(output_file_path, 'w') as output_file:
+            output_file.write(file_content)
+        print(f"File '{output_file_path}' created successfully.")
+    except Exception as e:
+        print(f"Error: {e}")
+    
+
+    
 def cif_to_list(file_path):
     """ Reads a cif file line by line and returns the content as a list of strings. """
     file_text_list = []

@@ -1,5 +1,6 @@
 # functions to compute strain and stress from a list of grains or a pixel map
 import numpy as np
+from tqdm import tqdm
 
 
 
@@ -140,4 +141,55 @@ def xmap_strain_stress_px(xmap, pname, stress_unit='MPa', B0 = None, overwrite_x
         # sanity check: make sure data written in xmap is the same as in EpsSigsolver
         if not np.allclose(xmap.get(dname)[pxsel], data):
             raise ValueError(f'{dname}: data in pixelmap dont match with EpsSigSolver')
+        
+
+def xmap_strain_stress_grains(xmap, pname, stress_unit='MPa', B0 = None, overwrite_xmap=False, **kwargs):
+    """ 
+    compute strain and stress properties for pixel ubis in xmap, and update xmap data columns
+    
+    Parameters
+    ----------
+    xmap        : pixelmap object. Must contain a UBI column (ie, indexing must have been done previously)
+    pname (str) : name of the phase to select in xmap. mist be in xmap.phases
+    stress_unit : str, give unit of stress defined with the elastic parameters
+    B0 (array)  : reference unit cell shp (6,1). If not provided, reference cell stored in xmap.phase.pname is use 
+    overwrite_xmap (bool) : overwrite previous strain/stress data columns
+    kwargs : keyword arguments ot pass to solve_strain_stress (see docstring of solve_strain_stress for more details)
+    """
+    # initialize strain stress solver
+    cs = xmap.phases.get(pname)
+    glist = xmap.grains.select_by_phase(pname)
+    ubis = xmap.grains.get_all('ubi', pname)
+    
+    if B0 is not None:
+        assert B0.shape == (6,), 'wrong shape for B0. Must be an 6-component 1D array [a,b,c,alpha,beta,gamma]'
+        cs.cell = B0
+    
+    ess = cs.to_EpsSigSolver()  
+    ess.stress_unit=stress_unit
+    print(f'computing strain with d_zero unitcell: {B0}')
+    
+    # compute strain and stress for selected grains
+    solve_strain_stress(ess, ubis, pname, **kwargs)
+    
+    # select data columns to add to xmap
+    alldata = [d for d in dir(ess) if any(['eps' in d, 'sigma' in d])]  # all strain / stress related columns
+    
+    output_format =  kwargs.get('output_format', None)
+    if not output_format or output_format=='tensor':
+        to_keep  = alldata
+    else:
+        to_keep = [d for d in alldata if ess.__getattribute__(d)[0].shape != (3,3) or d.endswith('eigvecs') ]
+    
+    for dname in to_keep:
+        data = np.array(ess.__getattribute__(dname))
+        dname = dname.replace('eps','strain').replace('sigma','stress')
+        # add data as new grain attribute
+        for g,val in tqdm( zip(glist,data) ):
+            setattr(g, dname, val)
+        
+        # map grain prop to xmap
+        xmap.map_grain_prop(dname, pname)
+
+
         
