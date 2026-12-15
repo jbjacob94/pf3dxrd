@@ -6,9 +6,8 @@ Holds per-pixel data columns (phase, orientation, indexing metrics, strain,
 and refine grains, plot maps and save to / load from hdf5.
 """
 
-import os, copy, h5py, tqdm
+import os, copy, h5py, tqdm, tempfile
 import numpy as np, pylab as pl
-import subprocess
 import inspect, re
 
 from matplotlib_scalebar.scalebar import ScaleBar
@@ -65,7 +64,7 @@ class Pixelmap:
         self.grains = self.GRAINS_DICT()
         
         self.h5name = h5name
-        self.dsname = os.path.basename(h5name).split('_x')[0]
+        self.dsname = os.path.basename(h5name).split('_x')[0] if h5name else None
     
     def __str__(self):
         return f"Pixelmap:\n size: {self.grid.shape},\n phases: {self.phases.pnames},\n phase_ids: " +\
@@ -364,7 +363,8 @@ class Pixelmap:
     
                     # plots
                     if autoscale:
-                        norm=pl.matplotlib.colors.CenteredNorm(vcenter=np.median(x), halfrange=up)
+                        med = np.median(x)
+                        norm=pl.matplotlib.colors.CenteredNorm(vcenter=med, halfrange=max(up - med, med - low))
                         sc = a.scatter(cen[:,0], cen[:,1], s = gs/s_factor, c = x, norm=norm, **kwargs)
                     else:
                         sc = a.scatter(cen[:,0], cen[:,1], s = gs/s_factor, c = x, **kwargs)
@@ -707,6 +707,7 @@ class Pixelmap:
                 g.GOS = np.median(misOrientation)  # grain orientation spread
             except Exception as e:
                 print(f'grain_ids:{i}:error computing misorientations')
+                self.grain_ids[gm] = -1  # reset grain_ids in xmap
                 continue
                 
             # grain centroid
@@ -794,7 +795,7 @@ class Pixelmap:
         # plot refinement stats
         # refined grains list to a results dict compatible with compute_refinement_stats.
         attrs = ['ubi', 'nindx', 'drlv2', 'completeness', 'I_indexed', 'I_corr']
-        results = {getattr(g, 'id', i):
+        results = {g.gid:
                    [getattr(g, a, np.nan) for a in attrs]
                    for i, g in enumerate(refined_glist)
                   }
@@ -842,8 +843,8 @@ class Pixelmap:
         UBIs = self.get(UBI_col)[sel]
 
         # run refinement
-        res = refine_ubi.refine_px_ubis(cf, pxlist, UBIs, ncpu, chunksize, hkl_tol,
-                                        cs, useInts, mergeHKL, kernel_size)
+        res = refine_ubi.refine_px_ubis(cf, pxlist, UBIs, ncpu=ncpu, chunksize=chunksize, hkl_tol=hkl_tol,
+                                        cs=cs, useInts=useInts, kernel_size=kernel_size)
 
         local_indexing.update_xmap(self, pxlist, res, pname, drlv2_max = 1, overwrite = False)        
         stats, fig = refine_ubi.compute_refinement_stats(res)
@@ -974,11 +975,7 @@ class Pixelmap:
                 init_val = 0
             
             # dtype: float (default) or int 
-            try:
-                isinstance(self.grains.get_all(prop)[0], 'int')
-                dtype = 'int'
-            except:
-                dtype = 'float'
+            dtype = int if np.issubdtype(np.asarray(self.grains.get_all(prop)).dtype, np.integer) else float
             
             newarray = np.full(array_shape, init_val, dtype = dtype)
             
@@ -1068,7 +1065,11 @@ class Pixelmap:
         # phase selection + bad px mask
         if phase is not None:
             pm = self.get_phase_mask(phase)
-            default_val = data[self.phase_ids==-1][0]
+            unassigned = data[self.phase_ids == -1]
+            if len(unassigned):
+                default_val = unassigned[0]
+            else:
+                default_val = np.nan if np.issubdtype(data.dtype, np.floating) else -1
             data[~pm] = default_val
 
         # reshape
@@ -1085,7 +1086,7 @@ class Pixelmap:
         if callable(alpha_scale):
             alpha2D = alpha_scale(self).reshape(nx,ny)
         elif alpha_scale is not None:
-            alpha2D = self.get(alpha_scale).reshape(nx,nx)
+            alpha2D = self.get(alpha_scale).reshape(nx,ny)
 
         # define mask for bad px
         if bad_px_mask is not None:
@@ -1108,7 +1109,7 @@ class Pixelmap:
 
         # scaling cmap
         if autoscale:
-            m = np.all([data != 0, data != -1, data != float('inf')], axis=0)
+            m = np.all([data != 0, data != -1, np.isfinite(data)], axis=0)
             low, up = np.percentile(data[m], hist_tails_cut)
         else:
             low, up = kwargs.get('vmin'), kwargs.get('vmax')
@@ -1119,14 +1120,14 @@ class Pixelmap:
         if alpha_scale is not None:
             rgba, cmap, norm = data_to_rgba(data2D, alpha=alpha2D, vmin=low, vmax=up, **plot_kwargs)
             clean_kwargs = {k: v for k, v in plot_kwargs.items() if k not in ('cmap', 'norm')}
-            im = ax.pcolormesh(xb, yb, np.rot90(rgba,2), rasterized=True, **clean_kwargs)
+            im = ax.pcolormesh(xb, yb, rgba, rasterized=True, **clean_kwargs)
             mappable = pl.cm.ScalarMappable(norm=norm, cmap=cmap)
         else:
-            im = ax.pcolormesh(xb, yb, np.rot90(data2D,2), vmin=low, vmax=up, rasterized=True, **plot_kwargs)  # rot 19=80° to match Tensormap orientation 
+            im = ax.pcolormesh(xb, yb, data2D, vmin=low, vmax=up, rasterized=True, **plot_kwargs)  # x right, y up: same orientation as TensorMap.plot
             mappable = im
         # add bad px mask
         if bad_px_mask is not None:
-            ax.pcolormesh(xb, yb, np.rot90(bad2D,2), rasterized=True, cmap=mcolors.ListedColormap(['none',bad_px_color]))
+            ax.pcolormesh(xb, yb, bad2D, rasterized=True, cmap=mcolors.ListedColormap(['none',bad_px_color]))
         # add grain boundaries
         if show_gb:
             assert phase is not None, "you need to select a phase to show grain boundaries"
@@ -1227,12 +1228,14 @@ class Pixelmap:
             x = data_array[:,i].reshape(nx,ny)
             if smooth:
                 x = ndi.median_filter(x, size=mf_size)
-            x_u = np.unique(data_array[data_array != float('inf')])  # select unique values to get distribution across grains  
-    
+            xc = data_array[:, i]
+            x_u = np.unique(xc[np.isfinite(xc)])  # select unique values of this component to get distribution across grains
+
             # plots
             if autoscale:
                 low, up = np.percentile(x_u, (hist_tails_cut[0],hist_tails_cut[1]))
-                norm=pl.matplotlib.colors.CenteredNorm(vcenter=np.median(x_u), halfrange=up)
+                med = np.median(x_u)
+                norm=pl.matplotlib.colors.CenteredNorm(vcenter=med, halfrange=max(up - med, med - low))
                 im = a.pcolormesh(xb, yb, x, norm=norm, rasterized=True, **kwargs)
             else:
                 im = a.pcolormesh(xb, yb, x, rasterized=True, **kwargs)
@@ -1435,10 +1438,10 @@ class Pixelmap:
         cs =  self.phases.get(phase)
         if ellipsoid:
             sym = oq.symmetry.D2h
-            ipf_key = opl.IPFColorKeyTSL(sym, direction=ovec.Vector3d.zvector)
+            ipf_key = opl.IPFColorKeyTSL(sym, direction=ovec.Vector3d.zvector())
         else:
             sym = cs.orix_phase.point_group.laue
-            cs.get_ipfkey(direction = ovec.Vector3d.zvector)
+            cs.get_ipfkey(direction = ovec.Vector3d.zvector())
             ipf_key = cs.ipfkey
         # get rgb maps
         rgb_maps = self.get_ipf_orientations(phase, datacolname, ipf_directions, ellipsoid, smooth, smooth_kernel_size, smooth_threshold)
@@ -1474,7 +1477,7 @@ class Pixelmap:
             rgba = np.column_stack((rgb,alpha))
             rgba[..., 3] = np.clip(alpha, 0, 1)
 
-            im = ax.pcolormesh(xb, yb, np.rot90(rgba.reshape(nx,ny,4),2),
+            im = ax.pcolormesh(xb, yb, rgba.reshape(nx,ny,4),
                                edgecolors='none',rasterized=True,
                                **kwargs)
             ax.set_aspect("equal")
@@ -1507,7 +1510,7 @@ class Pixelmap:
     def saveplot(self, fig, title):
         """Save a figure as svg in XMAP_PLOTS next to the pixel map file."""
         savedir = os.path.join(os.path.dirname(self.h5name), 'XMAP_PLOTS')    # sub-folder to save plots: create it if does not exist
-        subprocess.run(f'mkdir -p {savedir}'.split(' '), check=True)         
+        os.makedirs(savedir, exist_ok=True)
         
         fname = os.path.basename(self.h5name).replace('.h5', f'_{title}.svg')
         fig.savefig('/'.join([savedir,fname]), format='svg', dpi=250)
@@ -1555,8 +1558,10 @@ class Pixelmap:
         gb2D_skel = skimage.morphology.skeletonize(gb2D_resized)
         
         # define resized grid for the resized grain boundary mask
-        xgb = np.linspace(xb.min()+1, xb.max(),gb2D_skel.shape[0])
-        ygb = np.linspace(yb.min()+1, yb.max(),gb2D_skel.shape[1])
+        # sub-pixel centres spanning the same area as the map pixels (centred on xb, yb). 2D arrays are (y, x)
+        dx, dy = (xb[1] - xb[0]) / resolution_factor, (yb[1] - yb[0]) / resolution_factor
+        xgb = np.linspace(xb.min() - (resolution_factor-1)*dx/2, xb.max() + (resolution_factor-1)*dx/2, gb2D_skel.shape[1])
+        ygb = np.linspace(yb.min() - (resolution_factor-1)*dy/2, yb.max() + (resolution_factor-1)*dy/2, gb2D_skel.shape[0])
         
         # colormap for grain boundaries
         kwargs['vmin'] = 0.1
@@ -1564,7 +1569,7 @@ class Pixelmap:
             cmap = mcolors.ListedColormap([gb_color])
             cmap.set_under('none')
             kwargs['cmap'] = cmap
-        ax.pcolormesh(xgb, ygb, np.rot90(gb2D_skel,2), rasterized=True, **kwargs)
+        ax.pcolormesh(xgb, ygb, gb2D_skel, rasterized=True, **kwargs)
             
             
     def save_to_hdf5(self, h5name=None, save_mode='minimal',  save_mode_grains_dict = 'minimal', debug=0):
@@ -1626,7 +1631,7 @@ class Pixelmap:
             if save_mode_grains_dict == 'minimal':
                 skip =  ['hkl', 'etasigns']
             else:
-                skip = None
+                skip = []
             save_grains_dict(self.grains.dict, h5name, skip = skip)
 
             # 4 - Save other data
@@ -1691,7 +1696,7 @@ def load_from_hdf5(h5name, debug=0):
     with h5py.File(h5name, 'r') as f:
         # Load grid information 
         xbins  = f['grid/xbins'][()]
-        ybins  = f['grid/xbins'][()]
+        ybins  = f['grid/ybins'][()]
         pxsize = f['grid'].attrs['pixel_size']
         pxunit = f['grid'].attrs['pixel_unit']
 
@@ -1746,9 +1751,11 @@ def load_from_hdf5(h5name, debug=0):
             cs = crystal_structure.CS(pname,pid,cpath)
         except Exception as e:
             print(f'cif path for phase {pname} invalid. Loading from saved file')
-            crystal_structure.list_to_cif(cfile, 'tmp')
-            cs = crystal_structure.CS(pname,pid,'tmp')
-            os.remove('tmp')
+            with tempfile.TemporaryDirectory() as tmpdir:   # private copy of the saved cif file
+                tmpcif = os.path.join(tmpdir, f'{pname}.cif')
+                crystal_structure.list_to_cif(cfile, tmpcif)
+                cs = crystal_structure.CS(pname,pid,tmpcif)
+            cs.cif_path = cpath   # keep the original path; the cif text is in cs.cif_file
     
         if cs is not None:
             pixelmap.phases.add_phase(pname, cs)
@@ -1760,10 +1767,6 @@ def load_from_hdf5(h5name, debug=0):
     pixelmap.grains.dict = grainsdict
     pixelmap.grains.gids = list(grainsdict.keys())
     pixelmap.grains.glist = list(grainsdict.values())
-    
-    # remove tmp files possibly created when loading phases
-    if os.path.exists('tmp') and not os.path.isdir('tmp'):
-            os.remove('tmp')
 
     return pixelmap
 
