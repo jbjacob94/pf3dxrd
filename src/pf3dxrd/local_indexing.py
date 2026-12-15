@@ -1029,7 +1029,7 @@ def main():
     else:
         OPTS = Options()  # use default if no option file found
     OPTS.setsymmetry()
-    OPTS.unitcell = ImageD11.unitcell.unitcell(cs.cell, cs.lattice_type)
+    OPTS.unitcell = cs.to_ImageD11_unitcell()   # space group number, as in the fp3 notebook
     print('\n---------------------------------')
     print('PARAMETERS FOR INDEXING:')
     print(OPTS)
