@@ -74,7 +74,7 @@ def segment_grains(xmap, pname, Ucol='U', threshold_deg=10, min_grain_size=3):
 
     # take the max between x and y misorientation + pad image to get back to original grid size
     mis_max = np.maximum(mis_x_deg[:-1,:], mis_y_deg[:,:-1])
-    mis_max = np.pad(mis_max, ((1, 0), (1, 0)), mode='constant', constant_values=0)
+    mis_max = np.pad(mis_max, ((0, 1), (0, 1)), mode='constant', constant_values=0)
 
     # Connectivity masks: True where within same grain
     same_grain_mask = (mis_max < threshold_deg) & pm
@@ -158,7 +158,7 @@ def local_misorientation(xmap, pname, Ucol='U', kernel_size=3, threshold_deg=10,
     return kam_map
 
 
-@njit(parallel=True, fastmath=True)
+@njit(parallel=True)   # no fastmath: it assumes no NaN (non-indexed pixels)
 def _local_misorient_numba(U, kernel_size=3, threshold_rad=0.1745, mode_mean=True):
     """Numba local misorientation (no crystal symmetry). Returns the mean or median per pixel (rad)."""
     nx, ny = U.shape[:2]
@@ -273,7 +273,7 @@ def local_orientation_smooth_orix(U, sym, kernel_size=3, global_mask = None, loc
     gmask_win = sliding_window_view(global_mask, (kernel_size, kernel_size))
     lmask_win = sliding_window_view(local_mask, (kernel_size, kernel_size))
 
-    U_smooth = np.zeros_like(U)
+    U_smooth = U.copy()   # border and masked pixels keep their orientation
 
     for i in tqdm(range(nx - 2*r)):
         for j in range(ny - 2*r):
