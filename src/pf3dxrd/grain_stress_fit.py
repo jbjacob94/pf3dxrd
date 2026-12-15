@@ -30,29 +30,29 @@ def solve_strain_stress(EpsSigSolver, ubis, pname, **kwargs):
         Phase name (not used).
     **kwargs
         m_exponent : float
-            Exponent m of the Seth-Hill finite strain E = 1/2m (U^2m - I).
+            Exponent m of the Seth-Hill finite strain E = 1/2m (U^2m - I). Default 1.
         reference_frame : {'Lab', 'Grain'}
-            Frame in which strain and stress are computed.
+            Frame in which strain and stress are computed. Default 'Lab'.
         output_format : {'tensor', 'voigt', 'mandel', 'xfab', 'default'}
-            Format of strain and stress.
+            Format of strain and stress. Default 'default'.
         deviatoric : bool
-            Compute deviatoric tensors.
+            Compute deviatoric tensors. Default False.
         invariants : bool
-            Compute invariants.
+            Compute invariants. Default False.
         principal_components : bool
-            Compute principal components.
+            Compute principal components. Default False.
         deviatoric_pc : bool
             Principal components of the deviatoric tensors instead (needs
-            deviatoric=True).
+            deviatoric=True). Default False.
     """
     # extract keyword arguments
-    m_exponent = kwargs.get('m_exponent', None)
-    reference_frame = kwargs.get('reference_frame', None)
-    output_format = kwargs.get('output_format', None)
-    deviatoric = kwargs.get('deviatoric', None)
-    invariants = kwargs.get('invariants', None)
-    principal_components = kwargs.get('principal_components', None)
-    deviatoric_pc = kwargs.get('deviatoric_pc', None)
+    m_exponent = kwargs.get('m_exponent', 1)
+    reference_frame = kwargs.get('reference_frame', 'Lab')
+    output_format = kwargs.get('output_format', 'default')
+    deviatoric = kwargs.get('deviatoric', False)
+    invariants = kwargs.get('invariants', False)
+    principal_components = kwargs.get('principal_components', False)
+    deviatoric_pc = kwargs.get('deviatoric_pc', False)
     
     assert reference_frame in ['Lab','Grain'], 'reference_frame must be either "Lab" or "Grain" '
     assert output_format in ['tensor','default','voigt','mandel','xfab'], 'unrecognized output format'
@@ -127,7 +127,7 @@ def xmap_strain_stress_px(xmap, pname, stress_unit='MPa', B0 = None, overwrite_x
     """
     # initialize strain stress solver
     cs = xmap.phases.get(pname).copy()
-    pxsel = xmap.get_phase_mask(pname)
+    pxsel = xmap.get_phase_mask(pname) & np.isfinite(xmap.UBI).all(axis=(1, 2))  # skip non-indexed pixels (NaN UBI)
     ubis = xmap.UBI[pxsel]
     
     if B0 is not None:
@@ -144,7 +144,7 @@ def xmap_strain_stress_px(xmap, pname, stress_unit='MPa', B0 = None, overwrite_x
     # select data columns to add to xmap
     alldata = [d for d in dir(ess) if any(['eps' in d, 'sigma' in d])]  # all strain / stress related columns
     
-    output_format =  kwargs.get('output_format', None)
+    output_format =  kwargs.get('output_format', 'default')
     if not output_format or output_format=='tensor':
         to_keep  = alldata
     else:
@@ -196,7 +196,7 @@ def xmap_strain_stress_grains(xmap, pname, stress_unit='MPa', B0 = None, overwri
         Passed to solve_strain_stress.
     """
     # initialize strain stress solver
-    cs = xmap.phases.get(pname)
+    cs = xmap.phases.get(pname).copy()
     glist = xmap.grains.select_by_phase(pname)
     ubis = xmap.grains.get_all('ubi', pname)
     
@@ -206,7 +206,7 @@ def xmap_strain_stress_grains(xmap, pname, stress_unit='MPa', B0 = None, overwri
     
     ess = cs.to_EpsSigSolver()  
     ess.stress_unit=stress_unit
-    print(f'computing strain with d_zero unitcell: {B0}')
+    print(f'computing strain with d_zero unitcell: {ess.unitcell}')
     
     # compute strain and stress for selected grains
     solve_strain_stress(ess, ubis, pname, **kwargs)
@@ -214,7 +214,7 @@ def xmap_strain_stress_grains(xmap, pname, stress_unit='MPa', B0 = None, overwri
     # select data columns to add to xmap
     alldata = [d for d in dir(ess) if any(['eps' in d, 'sigma' in d])]  # all strain / stress related columns
     
-    output_format =  kwargs.get('output_format', None)
+    output_format =  kwargs.get('output_format', 'default')
     if not output_format or output_format=='tensor':
         to_keep  = alldata
     else:
