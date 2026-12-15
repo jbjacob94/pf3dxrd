@@ -1,3 +1,14 @@
+"""
+Phase mapping of polyphase scanning-3DXRD data on a 2D pixel grid.
+
+Each pixel gets the phase, among a list of candidates given as cif files,
+that matches most of its peak intensity. Peaks are first assigned to phase
+masks by their distance to the simulated Bragg peaks of each phase.
+
+Jacob et al. (2024), Exploiting Friedel pairs to interpret scanning 3DXRD
+data from complex geological materials.
+"""
+
 import os, copy
 from tqdm import tqdm
 import time
@@ -8,15 +19,30 @@ import numpy as np, pylab as pl
 import ImageD11.refinegrains, ImageD11.columnfile, ImageD11.parameters
 from pf3dxrd import utils, peak_mapping
 
-# Process polyphasic scanning-3dxrd datasets. Map phases on a 2D pixel grid, finding the best match for each pixel among a pre-defined list of candidates
-# provided  as CIF files. Details in Jacob et al. (2024): 'Exploiting Friedel pairs to interpret scanning 3DXRD data from complex geological materials'
 
 #======================================================================
 #                      MAIN CLASS INTERFACE
 # ======================================================================
 class PhaseMapper:
     """
-    PhaseMapper object wrapping all required options, input and methods for phase mapping. See notebook tutorial Tuto_002_Phase_Labelling
+    Options, data and methods for pixel-by-pixel phase mapping.
+
+    Parameters
+    ----------
+    cf : ImageD11.columnfile.columnfile
+        Peakfile with sx, sy (see friedel_pairs.update_geometry_fpairs).
+    ds : ImageD11.sinograms.dataset.DataSet
+        Dataset.
+    xmap : pixelmap.Pixelmap
+        Pixel map that receives the results.
+    CS_list : list of crystal_structure.CS, optional
+        Candidate phases.
+
+    Notes
+    -----
+    Mapping parameters, set as attributes: minpks (50), min_confidence (0.1),
+    kernel_size (1), ncpu (available CPUs - 1), chunksize (500). Per-phase
+    minpks and min_completeness can be set as attributes of the phase CS.
     """
     # Init
     ##########################
@@ -75,16 +101,21 @@ class PhaseMapper:
     
     
     def get(self,prop):
+        """Return attribute `prop`."""
         return self.__getattribute__(prop)
     
     
     def copy(self):
+        """Return a deep copy."""
         return copy.deepcopy(self)
     
     
     def check_peakfile(self):
-        """ 
-        make sure peakfile if ok: contains (sx,sy) + (xi,yi,xyi) columns. Also add rescaled intensity (Lorentz factor)
+        """
+        Check and prepare the peakfile.
+
+        Requires sx, sy. Adds pixel labels (xi, yi, xyi) and norm_intensity
+        (Lorentz-corrected intensity) if missing.
         """
         
         cf = self.peakfile
@@ -108,7 +139,7 @@ class PhaseMapper:
     # PHASE subclass
     ##########################
     class PHASES:
-        """ sub-class to store information on crystal structures. Modified from pixelmap"""
+        """Candidate phases: one CS attribute per phase name, with pnames and pids lists sorted by phase id."""
         def __init__(self):
             self.pnames = []
             self.pids = []
@@ -117,15 +148,19 @@ class PhaseMapper:
             return f"phases: {self.pname}"
         
         def get(self,attr):
+            """Return attribute `attr`."""
             return self.__getattribute__(attr)
             
         def add_phase(self, pname, cs):
-            """ add phase to pixelmap.phases. 
-            
+            """
+            Add a phase, replacing any phase with the same name.
+
             Parameters
             ----------
-            pname (str) : phase name
-            cs          : crystal_structure.CS object
+            pname : str
+                Phase name.
+            cs : crystal_structure.CS
+                Phase.
             """
             # if this phase name already exists, delete it
             if pname in self.pnames:
@@ -140,6 +175,7 @@ class PhaseMapper:
             
             
         def delete_phase(self, pname):
+            """Remove phase `pname`."""
             cs = self.get(pname)
             pid = cs.get('phase_id')
             path = cs.get('cif_path')
@@ -150,7 +186,7 @@ class PhaseMapper:
              
                    
         def sort_phase_lists(self):
-            """ sort pnames and pids by phase id """
+            """Sort pnames and pids by phase id."""
             sorted_pids = [l1 for (l1, l2) in sorted(zip(self.pids, self.pnames), key=lambda x: x[0])]
             sorted_pnames = [l2 for (l1, l2) in sorted(zip(self.pids, self.pnames), key=lambda x: x[0])]
             self.pids = sorted_pids
@@ -164,7 +200,7 @@ class PhaseMapper:
     ##########################################################################################
         
     def add_phases_from_pixelmap(self):
-        """ Inherit phases from self.pixelmap if they have already been defined there """
+        """Add the phases defined in self.pixelmap (except 'notIndexed')."""
         for pname in self.pixelmap.phases.pnames:
             if pname == 'notIndexed':
                 continue
@@ -172,18 +208,25 @@ class PhaseMapper:
             
     
     def find_strongest_bragg_peaks(self, pname, min_tth=0, max_tth=25, Nmax = 30, Imin=0.1, prominence = 0.1, doplot=False):
-        """ 
-        Simulate powder spectrum (Intensity vs two-theta) and find the N-stongest Bragg peaks for phase "pname". 
-        Args:
-        -------
-        pname (str): phase name
-        min_tth, max_tth (floats) : two-theta range over which diffraction spectrum is computed
-        Imin       : Minimum intensity threshold to consider a local maximum as a peak
-        prominence : Minimum prominence to consider a local maximum as a peak
-        Nmax       : If the result of peaksearch contains more than Nmax peak, keep only the Nmax strongest
-        doplot : if True, plot two-theta powder spectrum with peak positiosn for the selected phase
-        
-        See also: crystal_structure.compute_powder_spec, crystal_structure.find_strongest_peaks
+        """
+        Simulate the powder pattern of phase `pname` and find its strongest peaks.
+
+        Parameters
+        ----------
+        pname : str
+            Phase name.
+        min_tth, max_tth : float
+            Two-theta range (deg).
+        Nmax : int
+            Maximum number of peaks kept.
+        Imin : float
+            Minimum normalised intensity of a peak.
+        prominence : float
+            Minimum peak prominence.
+        doplot : bool
+            Plot the pattern with the selected peaks.
+
+        See crystal_structure.CS.compute_powder_spec and find_strongest_peaks.
         """
         cs = self.phases.get(pname)
         cs.compute_powder_spec(self.wl, min_tth, max_tth, doplot=False)
@@ -191,26 +234,26 @@ class PhaseMapper:
         
         
     def find_strongest_bragg_peaks_all(self, min_tth=0, max_tth=25, Nmax = 30, Imin=0.1, prominence = 0.1, doplot=False):
-        """
-        run find_strongest_bragg_peaks for all phases using the same parameters for peak search
-        
-        See also: find_strongest_bragg_peaks
-        """
+        """Run find_strongest_bragg_peaks for all phases with the same parameters."""
         for pname in self.phases.pnames:
             self.find_strongest_bragg_peaks(pname, min_tth, max_tth, Nmax, Imin, prominence, doplot)
             
             
     def compute_phase_mask(self, pname, tth_max, tth_tol):
         """
-        compute boolean selection mask for phase self.phases.pname.
-        This mask select peaks in self.peakfile based on a two-theta distance threshold with computed Bragg peaks of the selected phase. 
-        All peaks at a distance less than tth_tol from any theoretical Bragg peak of the selected phase are retained. 
-        
-        Args:
-        -------
-        pname (str): phase name
-        tth_max : maximum two-theta for peak selection in mask
-        tth_tol : tolerance threshold around theoretical tth peaks to add a peak to the selection mask
+        Peak mask of phase `pname`: peaks within tth_tol of one of its strongest Bragg peaks.
+
+        Adds a bool column named `pname` to the peakfile and stores the selected
+        peak fraction in stats_phase_masks.
+
+        Parameters
+        ----------
+        pname : str
+            Phase name (needs strong_peaks, see find_strongest_bragg_peaks).
+        tth_max : float
+            Bragg peaks above this two-theta are ignored.
+        tth_tol : float
+            Two-theta tolerance.
         """
         # select cs object  check Bragg peaks have been computed
         cs = self.phases.get(pname)
@@ -228,9 +271,7 @@ class PhaseMapper:
         
     
     def compute_mask_overlaps(self):
-        """
-        add masks corresponding to overlapping peaks (selected in multiple phase masks) and non-assigned peaks (not selected by any phase)
-        """
+        """Add peakfile columns 'overlap' (peak in more than one phase mask) and 'assigned' (in at least one)."""
         
         allphases = np.concatenate([self.peakfile.getcolumn(p) for p in self.phases.pnames])
         allphases = allphases.reshape(len(self.phases.pnames),self.npks)
@@ -244,11 +285,7 @@ class PhaseMapper:
             
     
     def compute_phase_mask_all(self, tth_max, tth_tol):
-        """ 
-        compute boolean selection mask for all phase in self.phases, using the same tth_tol and tth_max
-        
-        See also: compute_phase_mask
-        """
+        """Run compute_phase_mask for all phases with the same tth_max and tth_tol, then compute_mask_overlaps."""
     
         for pname in self.phases.pnames:
             self.compute_phase_mask(pname, tth_max, tth_tol)
@@ -257,16 +294,11 @@ class PhaseMapper:
     
     
     def get_ready_for_phase_labeling(self):
-        """ 
-        check mapper is ready for phase labeling and do some initialization
-        CHECKS:
-        - phases have been added
-        - phase masks have been computed
+        """
+        Check the inputs and initialise phase labelling.
 
-        INITIALIZATION:
-        - initialize phase_ids column
-        - sort peakfile by xyi and convert peakfile.xyi to int (faster index search)
-        - create list of unique xyi indexes to search through
+        Checks that phases and their masks exist. Sorts the peakfile by xyi (as
+        int), adds a phase_ids column (-1) and lists the pixels to label.
         """
         cf = self.peakfile
         phases = self.phases
@@ -295,13 +327,14 @@ class PhaseMapper:
 
     
     def best_phase_match(self, px):
-        """Sequential version — same as parallel worker."""
+        """Best phase match on pixel px, sequential version (see _best_phase_match_worker)."""
         return _best_phase_match_worker(px)  
 
 
     # Parallelization 
     # ----------------------------
     def _parallel_label_phase(self, ncpu=None, chunksize=None):
+        """Label all pixels in parallel worker processes; results go to self.res."""
         if ncpu is None:
             ncpu = self.ncpu
         if chunksize is None:
@@ -329,7 +362,18 @@ class PhaseMapper:
                 self.res[px] = res
 
     def label_phase(self, parallelize=True, ncpu=None, chunksize=None):
-        """Main entry point."""
+        """
+        Label the phase of every pixel; results go to self.res.
+
+        Parameters
+        ----------
+        parallelize : bool
+            Use worker processes.
+        ncpu : int, optional
+            Number of processes. Default self.ncpu.
+        chunksize : int, optional
+            Pixels per task. Default self.chunksize.
+        """
         if parallelize:
             self._parallel_label_phase(ncpu, chunksize)
         else:
@@ -340,7 +384,13 @@ class PhaseMapper:
  
     
     def results_to_xmap(self):
-        """ extract results in self.res dict and add them to pixelmap"""
+        """
+        Write the results to the pixel map and the peakfile.
+
+        Adds pixel map columns phase_ids, Npks, phase_map_completeness,
+        phase_map_uniqueness and phase_label_confidence, and sets phase_ids of the
+        peaks of each labelled pixel.
+        """
     
         # initialize new data columns
         xmap = self.pixelmap
@@ -373,7 +423,7 @@ class PhaseMapper:
     
     
     def get_stats_raw_masks(self):
-        """ print fraction of intensity / nb of peaks in each phase mask """
+        """Print and store the peak and intensity fractions in each phase mask, 'overlap' and 'assigned'."""
         titles = self.phases.pnames+ ['overlap','assigned']
         stats_dict = {t:[] for t in titles}
     
@@ -398,7 +448,7 @@ class PhaseMapper:
         
         
     def get_stats_labeled_peaks(self):
-        """ print fraction of intensity / nb of peaks for each phase after phase mapping has run"""
+        """Print and store the peak and intensity fractions of each phase after labelling."""
         titles = self.phases.pnames+ ['assigned']
         stats_dict = {t:[] for t in titles}
     
@@ -436,16 +486,19 @@ class PhaseMapper:
                             show_theoryds = True, mask=None):
             
         """
-        plot histogram of d* over the selected range 
-        
-        Args:
-        -------
-        minval, maxval     : range over which histogram is computed
-        step_size          : increment fro 2-theta bins
-        show_non_corrected : if True, alqo plots histogram of non-corrected ds
-        show_theory,       : if True, add ticks marking the position of computed Bragg peaks for each phase
-        mask (bool)        : custom boolean mask to select a subset of peaks in peakfile. must be the same length as columns in peakfile 
-        """ 
+        Plot the d* histogram with the strongest Bragg peaks of each phase.
+
+        Parameters
+        ----------
+        minval, maxval : float
+            d* range.
+        step_size : float
+            Bin width.
+        show_theoryds : bool
+            Mark the strongest Bragg peaks of each phase.
+        mask : ndarray of bool, optional
+            Peak selection.
+        """
             
             
         fig = pl.figure(figsize=(10,5))
@@ -479,16 +532,19 @@ class PhaseMapper:
                             mask=None):
             
         """
-        plot histogram of corrected 2-theta over the selected range 
-        
-        Args:
-        -------
-        min_tth, max_tth   : 2-theta range over which histogram is computed
-        tth_step           : increment fro 2-theta bins
-        show_non_corrected : if True, alqo plots histogram of non-corrected 2-theta
-        show_theorytth     : if True, add ticks marking the position of computed Bragg peaks for each phase
-        mask (bool)        : custom boolean mask to select a subset of peaks in peakfile. must be the same length as columns in peakfile 
-        """ 
+        Plot the two-theta histogram with the strongest Bragg peaks of each phase.
+
+        Parameters
+        ----------
+        min_tth, max_tth : float
+            Two-theta range.
+        tth_step : float
+            Bin width.
+        show_theorytth : bool
+            Mark the strongest Bragg peaks of each phase.
+        mask : ndarray of bool, optional
+            Peak selection.
+        """
             
             
         fig = pl.figure(figsize=(10,5))
@@ -518,18 +574,18 @@ class PhaseMapper:
                             show_theorytth = True,
                             phase_colors = None):
             
-        """ 
-        plot eta vs. 2-theta over the selected range
-        
-        Args:
-        ------
-        min_tth, max_tth : 2-theta range over which histogram is computed
-        show_theorytth   : if True, add ticks marking the position of computed Bragg peaks for each phase
-        phase_colors     : use a mask to color each peak by phase. 
-                           - 'from_phase_mask': pre-computed phase mask (in self.peakfile.phase_name) is used
-                           - 'from_phase_ids'  : final phase_ids (obtaind from pixel-by-pixel phase mapping is used
-                           - None : single color for all peaks
-        """         
+        """
+        Plot eta against two-theta (at most about 5e5 random peaks).
+
+        Parameters
+        ----------
+        min_tth, max_tth : float
+            Two-theta range.
+        show_theorytth : bool
+            Mark the strongest Bragg peaks of each phase.
+        phase_colors : {'from_mask', 'from_phase_ids', None}
+            Colour peaks by phase mask, by final phase_ids, or not at all.
+        """
         # sort peakfile by tth
         #if self.sortkey != 'tth':
         #    self.peakfile.sortby('tth')
@@ -575,7 +631,7 @@ class PhaseMapper:
 _GLOBALS = {}
 
 def _init_worker(peakfile, phases, kernel_size, minpks, min_confidence):
-    """Executed once per process to load shared data into globals."""
+    """Store the peakfile, phases and mapping parameters in the worker process."""
     global _GLOBALS
     _GLOBALS["peakfile"] = peakfile
     _GLOBALS["phases"] = phases
@@ -586,25 +642,28 @@ def _init_worker(peakfile, phases, kernel_size, minpks, min_confidence):
 
 def _best_phase_match_worker(px):
     """
-    Find the best-matching phase on pixel px, among a pre-defined list.
-    The best-matching phase is the one gathering the highest total cumulated intensity over pixel px
-    based on pre-computed boolean masks. Also returns confidence criteria to evaluate how good the match is.
-    See details in Jacob et al. 2024.
-        
-    Args:
-    --------
-    px : pixel index (xyi)
-        
-    Returns:
-    --------
-    list : [phase_ids, completeness, uniqueness, confidence_score, peaks_index]
-    
-    phase_ids     : Integer label for the best phase, as in phases.pids. default = -1
-    completeness : Fraction of total intensity matched by the best phase on pixel px. default = 0
-    uniqueness   : Fraction of intensity uniquely matched by the best phase (ie. no match found with any other
-                    phase for this subset). default = 0
-    confidence   : normalized confidence index. product of completeness x uniqueness normalized to the number of phases.
-    peaks_index  : array of peak indexes corresponding to the phase assigned on pixel px. needed to update phase_ids column in peakfile
+    Best phase match on pixel px.
+
+    The best phase is the one whose mask holds the most peak intensity on the
+    pixel (or its kernel). See Jacob et al. 2024.
+
+    Parameters
+    ----------
+    px : int
+        Pixel index xyi.
+
+    Returns
+    -------
+    pid : int
+        Phase id of the best phase, -1 if none.
+    completeness : float
+        Fraction of the pixel intensity matched by the best phase (0 if none).
+    uniqueness : float
+        Fraction of that intensity matched by no other phase (0 if none).
+    confidence : float
+        Completeness x uniqueness, normalised to the number of phases.
+    pksinds : ndarray
+        Rows of the pixel peaks in the best phase mask (empty if none).
     """
     t0 = time.perf_counter()
     cf = _GLOBALS["peakfile"]
@@ -685,5 +744,5 @@ def _best_phase_match_worker(px):
     return pid, c_best, u_best, conf_ind_best, pksinds
 
 def _func_wrapper(px):
-    """ small wrapper to return px and output """
+    """Return (px, _best_phase_match_worker(px))."""
     return px, _best_phase_match_worker(px)

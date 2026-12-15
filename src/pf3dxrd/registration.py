@@ -77,11 +77,13 @@ import orix.quaternion as oq
 # ---------------------------------------------------------------------------
 
 def _get(xmap, name):
+    """Field `name` of xmap (attribute, or key if xmap is a dict)."""
     if isinstance(xmap, dict):
         return xmap[name]
     return getattr(xmap, name)
 
 def _squeeze_scalar_field(arr):
+    """Field as a float array, with a trailing axis of length 1 removed."""
     arr = np.asarray(arr, dtype=float)
     if arr.ndim == 3 and arr.shape[-1] == 1:
         arr = arr[..., 0]
@@ -93,11 +95,11 @@ def _squeeze_scalar_field(arr):
 
 def _affine_matrix_offset(theta_deg, shift, center):
     """
-    Build the (matrix, offset) pair for `scipy.ndimage.affine_transform`
-    implementing: output = rotate(input, theta_deg, about `center`) then
-    translate by `shift` (row, col), using the *same* shift convention as
-    `skimage.registration.phase_cross_correlation` /
-    `scipy.ndimage.shift` (i.e. shifted = ndimage.shift(input, shift)).
+    (matrix, offset) for scipy.ndimage.affine_transform: rotate by theta_deg about
+    `center`, then shift by `shift` (row, col).
+
+    The shift follows the convention of skimage phase_cross_correlation and
+    scipy.ndimage.shift.
     """
     theta = np.deg2rad(theta_deg)
     c, s = np.cos(theta), np.sin(theta)
@@ -114,11 +116,28 @@ def _affine_matrix_offset(theta_deg, shift, center):
 def warp_field(arr, theta_deg=0.0, shift=(0.0, 0.0), center=None, order=0,
                 cval=0.0):
     """
-    Rotate (about `center`, default = grid center) and translate a field
-    defined on a 2D grid, by inverse-mapping resampling. `arr` can have
-    extra trailing dimensions (e.g. (Nx, Ny, 3, 3) for orientation
-    matrices) -- every trailing channel is resampled with the same
-    geometric transform.
+    Rotate and translate a field defined on a 2D grid, by inverse mapping.
+
+    Parameters
+    ----------
+    arr : ndarray, shape (ny, nx, ...)
+        Field. Trailing axes (e.g. (3, 3) orientation matrices) are resampled
+        with the same transform.
+    theta_deg : float
+        Rotation (deg) about `center`.
+    shift : tuple of float
+        Translation (row, col) after rotation.
+    center : tuple of float, optional
+        Rotation centre (row, col). Default: grid centre.
+    order : int
+        Interpolation order (0 for labels and matrices, 1 for smooth fields).
+    cval : float
+        Value outside the input.
+
+    Returns
+    -------
+    ndarray
+        Warped field, same shape as arr.
     """
     arr = np.asarray(arr)
     ny, nx = arr.shape[:2]
@@ -140,7 +159,7 @@ def warp_field(arr, theta_deg=0.0, shift=(0.0, 0.0), center=None, order=0,
 
 
 def valid_mask_after_warp(shape, theta_deg=0.0, shift=(0.0, 0.0), center=None):
-    """Boolean mask of output pixels that had real (non-padded) source data."""
+    """Bool mask of output pixels that come from inside the input grid after warp_field."""
     ones = np.ones(shape, dtype=float)
     m = warp_field(ones, theta_deg=theta_deg, shift=shift, center=center,
                     order=0, cval=0.0)
@@ -152,6 +171,7 @@ def valid_mask_after_warp(shape, theta_deg=0.0, shift=(0.0, 0.0), center=None):
 # ---------------------------------------------------------------------------
 
 def _rotation_matrix_z(theta_deg):
+    """Rotation matrix about z by theta_deg."""
     t = np.deg2rad(theta_deg)
     c, s = np.cos(t), np.sin(t)
     return np.array([[c, -s, 0.0],
@@ -161,8 +181,9 @@ def _rotation_matrix_z(theta_deg):
 
 def apply_rotation_to_U__(U, theta_deg, U_convention='crystal_to_lab'):
     """
-    Rotate every orientation matrix in `U` (..., 3, 3) by Rz(theta_deg)
-    (physical sample rotation about the vertical/beam-normal axis).
+    Rotate orientation matrices U (..., 3, 3) by Rz(theta_deg), a sample rotation about z.
+
+    Same as apply_rotation_to_U without symmetry reduction.
     """
     Rz = _rotation_matrix_z(theta_deg)
     if U_convention == 'crystal_to_lab':
@@ -176,9 +197,25 @@ def apply_rotation_to_U__(U, theta_deg, U_convention='crystal_to_lab'):
 def apply_rotation_to_U(U, theta_deg, symmetry, U_convention='crystal_to_lab',
                         reduce=True):
     """
-    Rotate every orientation matrix in `U` (..., 3, 3) by Rz(theta_deg)
-    (physical sample rotation about the vertical axis), returning orientations
-    in the symmetry-reduced zone of `symmetry` (an orix Symmetry, e.g. symmetry.Oh).
+    Rotate orientation matrices by a sample rotation Rz(theta_deg) about z.
+
+    Parameters
+    ----------
+    U : ndarray, shape (..., 3, 3)
+        Orientation matrices.
+    theta_deg : float
+        Rotation angle (deg).
+    symmetry : orix.quaternion.Symmetry
+        Crystal symmetry (e.g. orix.quaternion.symmetry.Oh).
+    U_convention : {'crystal_to_lab', 'lab_to_crystal'}
+        Convention of U.
+    reduce : bool
+        Map the result into the symmetry-reduced zone.
+
+    Returns
+    -------
+    ndarray, shape (..., 3, 3)
+        Rotated matrices, in the convention of U.
     """
     U = np.asarray(U, dtype=float)
     Rz = _rotation_matrix_z(theta_deg)
@@ -206,6 +243,7 @@ def apply_rotation_to_U(U, theta_deg, symmetry, U_convention='crystal_to_lab',
 
 
 def _hkl_to_cartesian(hkl, B=None):
+    """Unit vector of direction hkl, in Cartesian coordinates if B is given."""
     hkl = np.asarray(hkl, dtype=float)
     v = hkl if B is None else B @ hkl
     n = np.linalg.norm(v)
@@ -215,11 +253,12 @@ def _hkl_to_cartesian(hkl, B=None):
 
 
 def _pole_directions(U_flat, hkl_cart):
-    """U_flat: (N, 3, 3) -> (N, 3) unit pole directions in the lab frame."""
+    """Unit pole directions (N, 3) in the lab frame for orientations (N, 3, 3)."""
     return np.einsum('nij,j->ni', U_flat, hkl_cart)
 
 
 def _azimuth_polar(vec):
+    """Azimuth (0 to 2 pi) and polar angle of unit vectors."""
     x, y, z = vec[..., 0], vec[..., 1], vec[..., 2]
     phi = np.mod(np.arctan2(y, x), 2 * np.pi)
     polar = np.arccos(np.clip(z, -1.0, 1.0))
@@ -227,6 +266,7 @@ def _azimuth_polar(vec):
 
 
 def _pole_histogram(U_flat, weights, hkl_cart, n_az, n_pol):
+    """Weighted (polar, azimuth) histogram of the poles of hkl_cart."""
     poles = _pole_directions(U_flat, hkl_cart)
     phi, polar = _azimuth_polar(poles)
     H, _, _ = np.histogram2d(
@@ -237,10 +277,10 @@ def _pole_histogram(U_flat, weights, hkl_cart, n_az, n_pol):
 
 def _circular_xcorr_azimuth(H1, H2):
     """
-    Circular cross-correlation of two (n_pol, n_az) histograms along the
-    azimuth axis (axis=1) only, summed over the polar axis. Returns an
-    (n_az,) array; corr[k] peaks at the azimuthal bin shift that best maps
-    H2 onto H1.
+    Circular cross-correlation of two (n_pol, n_az) histograms along azimuth only.
+
+    Summed over the polar axis. Returns an (n_az,) array that peaks at the
+    azimuth bin shift that best maps H2 onto H1.
     """
     F1 = np.fft.rfft(H1, axis=1)
     F2 = np.fft.rfft(H2, axis=1)
@@ -254,8 +294,35 @@ def estimate_inplane_rotation_candidates(
         completeness_threshold=0.05, n_az=360, n_pol=18,
         n_candidates=3):
     """
-    Coarse rotation-angle candidates (degrees) from pole-figure azimuthal
-    correlation, averaged over `hkls`. Returns (candidates, angles, corr_curve).
+    Coarse in-plane rotation candidates from the azimuthal correlation of pole figures.
+
+    Correlations are summed over `hkls`. Pixels are weighted by completeness.
+
+    Parameters
+    ----------
+    xmap1, xmap2 : pixelmap.Pixelmap or dict
+        Maps with grid-shaped orientation and completeness fields.
+    hkls : list of array_like
+        Pole directions.
+    unitcell : ImageD11.unitcell.unitcell, optional
+        Gives B to convert hkl to Cartesian.
+    orientation_key, completeness_key : str
+        Field names.
+    completeness_threshold : float
+        Pixels below are ignored.
+    n_az, n_pol : int
+        Histogram bins in azimuth and polar angle.
+    n_candidates : int
+        Number of candidates, at least 5 deg apart.
+
+    Returns
+    -------
+    candidates : list of float
+        Rotation angles (deg), best first.
+    angles : ndarray
+        Azimuth shifts (deg).
+    corr_total : ndarray
+        Summed correlation for each shift.
     """
     B = getattr(unitcell, 'B', None) if unitcell is not None else None
 
@@ -299,6 +366,7 @@ def estimate_inplane_rotation_candidates(
 # ---------------------------------------------------------------------------
 
 def _normalized_correlation(a, b, valid):
+    """Pearson correlation of a and b over `valid` (-inf if fewer than 50 pixels)."""
     if valid.sum() < 50:
         return -np.inf
     av, bv = a[valid], b[valid]
@@ -311,11 +379,33 @@ def _normalized_correlation(a, b, valid):
 def refine_rotation(c1, c2, candidates, mask1=None, center=None,
                      halfwidth=6.0, step=0.25, hedge_sign_flip=True):
     """
-    Locally refine each coarse candidate (deg) by maximizing the
-    normalized correlation of the completeness maps, after rotating c2.
-    `candidates` are hedged with their sign-flip and 180-shift to guard
-    against a coordinate-convention ambiguity in the coarse estimate.
-    Returns (best_theta, best_score, diagnostics).
+    Refine rotation candidates by correlating completeness maps.
+
+    Each candidate, and if hedge_sign_flip also its opposite and its
+    180 deg shift, is scanned over +-halfwidth; c2 is rotated and correlated
+    with c1.
+
+    Parameters
+    ----------
+    c1, c2 : ndarray, shape (ny, nx)
+        Completeness maps (reference and moving).
+    candidates : list of float
+        Coarse angles (deg).
+    mask1 : ndarray of bool, optional
+        Valid pixels of c1. Default c1 > 0.
+    center : tuple of float, optional
+        Rotation centre.
+    halfwidth, step : float
+        Scan range and step (deg).
+    hedge_sign_flip : bool
+        Also try -a and a + 180 for each candidate.
+
+    Returns
+    -------
+    best_theta : float
+    best_score : float
+    diagnostics : list of tuple
+        (seed, refined angle, score) for each seed.
     """
     if mask1 is None:
         mask1 = c1 > 0
@@ -333,6 +423,7 @@ def refine_rotation(c1, c2, candidates, mask1=None, center=None,
             dedup.append(a)
 
     def score(theta):
+        """Correlation of c1 and c2 rotated by theta."""
         c2r = warp_field(c2, theta_deg=theta, center=center, order=1, cval=0.0)
         m2r = valid_mask_after_warp(c2.shape, theta_deg=theta, center=center)
         return _normalized_correlation(c1, c2r, mask1 & m2r)
@@ -357,10 +448,28 @@ def refine_rotation(c1, c2, candidates, mask1=None, center=None,
 def estimate_translation(c1, c2_rot, mask1, mask2_rot, refine_upsample=50,
                           refine_margin=4):
     """
-    Two-stage translation: coarse integer-pixel masked normalized
-    cross-correlation (robust to the invalid/padded borders introduced by
-    rotation), then sub-pixel refinement by classical phase correlation on
-    the cropped, fully-valid overlap region. Returns (shift_row, shift_col).
+    Translation between two maps: integer pixel, then sub-pixel.
+
+    Masked normalised cross-correlation gives the integer shift; phase
+    correlation on the cropped valid overlap refines it.
+
+    Parameters
+    ----------
+    c1 : ndarray
+        Reference map.
+    c2_rot : ndarray
+        Moving map, already rotated.
+    mask1, mask2_rot : ndarray of bool
+        Valid pixels of each map.
+    refine_upsample : int
+        Upsampling factor of the sub-pixel step.
+    refine_margin : int
+        Pixels removed at the border of the overlap before refinement.
+
+    Returns
+    -------
+    ndarray
+        Shift (row, col).
     """
     shift_coarse, _, _ = phase_cross_correlation(
         c1, c2_rot, reference_mask=mask1, moving_mask=mask2_rot)
@@ -398,16 +507,46 @@ def register_maps(xmap1, xmap2, hkls, unitcell=None,
                    translation_upsample=50,
                    U_convention='crystal_to_lab', verbose=True):
     """
-    Register `xmap2` onto `xmap1`'s frame. Returns a dict with the
-    estimated `theta_deg`, `shift_rowcol`, the resampled `U`,
-    `completeness`, a `valid` mask (True where map2 actually had data,
-    i.e. not padding), and diagnostics for inspection/plotting.
+    Register xmap2 onto the frame of xmap1 (in-plane rotation and translation).
 
-    Any additional field of xmap2 you also want registered can be passed
-    through `warp_field` yourself afterwards using the returned
-    `theta_deg` / `shift_rowcol`, with `order=0` for categorical /
-    tensor-like fields or `order=1` for smooth scalar fields (see
-    `apply_transform_to_field` below).
+    Coarse rotation from pole figures, refined on completeness maps, then
+    translation. U of xmap2 is rotated and resampled.
+
+    Parameters
+    ----------
+    xmap1, xmap2 : pixelmap.Pixelmap or dict
+        Maps with grid-shaped orientation and completeness fields.
+    hkls : list of array_like
+        Pole directions for the coarse rotation.
+    unitcell : ImageD11.unitcell.unitcell, optional
+        Gives B to convert hkl to Cartesian.
+    orientation_key, completeness_key : str
+        Field names.
+    completeness_threshold : float
+        Pixels below are ignored in the pole figures.
+    n_az, n_pol : int
+        Pole figure histogram bins.
+    n_rotation_candidates : int
+        Number of coarse rotation candidates.
+    rotation_halfwidth, rotation_step : float
+        Rotation refinement scan (deg).
+    translation_upsample : int
+        Sub-pixel upsampling factor.
+    U_convention : {'crystal_to_lab', 'lab_to_crystal'}
+        Convention of U.
+    verbose : bool
+        Print progress.
+
+    Returns
+    -------
+    dict
+        theta_deg, shift_rowcol, center, U and completeness of xmap2 in the frame
+        of xmap1, valid (pixels with data from xmap2) and diagnostics.
+
+    Notes
+    -----
+    Other fields of xmap2 can be registered with apply_transform_to_field and
+    the returned theta_deg, shift_rowcol and center.
     """
     c1 = _squeeze_scalar_field(_get(xmap1, completeness_key))
     c2 = _squeeze_scalar_field(_get(xmap2, completeness_key))
@@ -480,10 +619,20 @@ def register_maps(xmap1, xmap2, hkls, unitcell=None,
 def apply_transform_to_field(field, theta_deg, shift_rowcol, center,
                               order=0, cval=0.0, is_scalar01=False):
     """
-    Apply an already-estimated (theta_deg, shift_rowcol, center) transform
-    (as returned by `register_maps`) to any other field of map2 (e.g.
-    stress, strain, grain id). Use order=0 for categorical / tensor /
-    grain-id fields, order=1 (or higher) for smooth scalar fields.
+    Apply a transform returned by register_maps to another field of map 2.
+
+    Parameters
+    ----------
+    field : ndarray, shape (ny, nx, ...)
+        Field (e.g. stress, strain, grain id).
+    theta_deg, shift_rowcol, center :
+        From register_maps.
+    order : int
+        0 for labels, tensors and grain ids; 1 or more for smooth scalar fields.
+    cval : float
+        Value outside the input.
+    is_scalar01 : bool
+        Clip to [0, 1].
     """
     out = warp_field(field, theta_deg=theta_deg, shift=shift_rowcol,
                       center=center, order=order, cval=cval)
