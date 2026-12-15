@@ -6,6 +6,8 @@ sample. With the peakfile sorted by xyi, the peaks of a pixel, a kernel of
 pixels or a grain mask are found with np.searchsorted.
 """
 
+import warnings
+
 import numpy as np
 from tqdm import tqdm
 
@@ -46,24 +48,33 @@ def add_pixel_labels(cf, ds, y0=None):
     ds : ImageD11.sinograms.dataset.DataSet
         Dataset, gives the bins (ybinedges, ystep).
     y0 : float, optional
-        Position of the rotation axis in dty. Default: centre of the dty range.
+        Position of the rotation axis in dty. Default: ds.y0 (fitted value), or
+        the centre of the dty range with a warning if ds has no y0.
 
     Notes
     -----
-    Adds columns xi, yi and xyi to cf. See also xyi.
+    Adds columns xi, yi and xyi to cf. See also xyi. Peaks with NaN sx or sy
+    (not located) get xi = yi = xyi = -1.
     """
     assert all(['sx' in cf.titles, 'sy' in cf.titles]), '(sx,sy) coordinates in sample reference frame have not been computed'
     if y0 is None:
+        y0 = getattr(ds, 'y0', None)
+    if y0 is None:
         y0 = 0.5 * (ds.ymax + ds.ymin)
-    # x,y bins
-    xb, yb = ds.ybinedges, ds.ybinedges
-    # xi, yi: pixel coord label for each peak
-    xi = np.round(((cf.sx + y0 - ds.ybinedges[0])/ds.ystep)).astype(np.int32)
-    yi = np.round(((cf.sy + y0 - ds.ybinedges[0])/ds.ystep)).astype(np.int32)
+        warnings.warn(f'no y0 given and none in ds: using the centre of the dty range, y0 = {y0}. This is likely wrong: fit y0 first')
+    # xi, yi: pixel coord label for each peak. Peaks with NaN sx / sy -> -1
+    # NOTE: round() gives the index of the nearest bin *edge* (pixel centres on
+    # ybinedges, one pixel per edge, see pixelmap.create_from_dataset). Kept as is
+    # for backward consistency with existing pixel maps.
+    located = np.isfinite(cf.sx) & np.isfinite(cf.sy)
+    xi = np.full(cf.nrows, -1, dtype=np.int32)
+    yi = np.full(cf.nrows, -1, dtype=np.int32)
+    xi[located] = np.round(((cf.sx[located] + y0 - ds.ybinedges[0])/ds.ystep)).astype(np.int32)
+    yi[located] = np.round(((cf.sy[located] + y0 - ds.ybinedges[0])/ds.ystep)).astype(np.int32)
 
     cf.addcolumn( xi, 'xi' )
     cf.addcolumn( yi, 'yi')
-    xyi = np.array(xi + yi * 10000)  
+    xyi = np.where(located, xi + yi * 10000, -1)
     cf.addcolumn( xyi.astype(int), 'xyi')   # do not use np.uint32, for some reasons it is 100x slower when running np.searchsorted
     
     
@@ -125,7 +136,7 @@ def pks_inds(sorted_xyi_array, xyi_list, check_list = False):
         xyi_uniq = np.unique(sorted_xyi_array)
         assert all([xyi in xyi_uniq for xyi in xyi_list]), 'some pixels in xyi_list not found in sorted_xyi_array'
     
-    return np.concatenate([pks_from_px(sorted_xyi_array, xy0, kernel_size=1, debug=1) for xy0 in xyi_list])
+    return np.concatenate([pks_from_px(sorted_xyi_array, xy0, kernel_size=1, debug=0) for xy0 in xyi_list])
 
 
 
@@ -202,14 +213,15 @@ def pks_from_px(sorted_xyi_array, xy0, kernel_size=1, debug=0):
     if kernel_size == 1:
         searchsort_inds =  [(xy0,xy0+1)]
         
-    if debug:
-        print(f'searchsort_inds: {searchsort_inds}')
-    
     else:
         n = kernel_size // 2
         xp, yp = xy0%10000, xy0//10000
-        searchsort_inds = [ (xi+10000*yi, xi+10000*yi+1) for yi in range(yp-n, yp+n+1) for xi in range(xp-n,xp+n+1) ]
-    
+        # neighbours with xi < 0 or yi < 0 are outside the map (xyi = -1 is the label of non-located peaks)
+        searchsort_inds = [ (xi+10000*yi, xi+10000*yi+1) for yi in range(max(yp-n, 0), yp+n+1) for xi in range(max(xp-n, 0), xp+n+1) ]
+
+    if debug:
+        print(f'searchsort_inds: {searchsort_inds}')
+
     bounds = [np.searchsorted(sorted_xyi_array, inds) for inds in searchsort_inds]  # pks indices boundaries in sorted xyi array
     pks = np.concatenate([np.arange(b[0],b[1]) for b in bounds])             # full pks array
     return pks
