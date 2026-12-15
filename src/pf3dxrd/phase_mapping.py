@@ -41,6 +41,7 @@ class PhaseMapper:
     Notes
     -----
     Mapping parameters, set as attributes: minpks (50), min_confidence (0.1),
+    min_completeness (0.1),
     kernel_size (1), ncpu (available CPUs - 1), chunksize (500). Per-phase
     minpks and min_completeness can be set as attributes of the phase CS.
     """
@@ -66,6 +67,7 @@ class PhaseMapper:
         # mapping parameters
         self.minpks = 50
         self.min_confidence = 0.1
+        self.min_completeness = 0.1   # used for phases without their own min_completeness
         self.kernel_size = 1
         self.ncpu = len(os.sched_getaffinity(os.getpid())) - 1
         self.chunksize = 500
@@ -96,6 +98,7 @@ class PhaseMapper:
             f"Pixel grid       : {self.pixelmap.grid}\n"
             f"minpks           : {self.minpks}\n"
             f"min_confidence   : {self.min_confidence:.3f}\n"
+            f"min_completeness : {self.min_completeness:.3f}\n"
             f"kernel_size      : {self.kernel_size}\n"
         )
     
@@ -145,7 +148,7 @@ class PhaseMapper:
             self.pids = []
            
         def __str__(self):
-            return f"phases: {self.pname}"
+            return f"phases: {self.pnames}"
         
         def get(self,attr):
             """Return attribute `attr`."""
@@ -319,9 +322,9 @@ class PhaseMapper:
         self.peakfile.xyi = self.peakfile.xyi.astype(int)  # convert to int type for faster search with np.searchsorted
         self.peakfile.addcolumn(np.full(self.npks, -1), 'phase_ids')
         self.xyi_uniq = np.unique(self.peakfile.xyi)
-        np.seterr(divide = 'ignore', invalid = 'ignore')
+        self.xyi_uniq = self.xyi_uniq[self.xyi_uniq >= 0]   # xyi = -1: peaks not located (NaN sx / sy)
 
-        _init_worker(self.peakfile, self.phases, self.kernel_size, self.minpks, self.min_confidence)
+        _init_worker(self.peakfile, self.phases, self.kernel_size, self.minpks, self.min_confidence, self.min_completeness)
         
         print('Ready for phase labeling!')
 
@@ -351,7 +354,8 @@ class PhaseMapper:
                 self.phases,
                 self.kernel_size,
                 self.minpks,
-                self.min_confidence
+                self.min_confidence,
+                self.min_completeness
             ),
         ) as pool:
             for px, res in tqdm(
@@ -377,7 +381,7 @@ class PhaseMapper:
         if parallelize:
             self._parallel_label_phase(ncpu, chunksize)
         else:
-            _init_worker(self.peakfile, self.phases, self.kernel_size, self.minpks, self.min_confidence)  # needed to define _GLOBALS vars
+            _init_worker(self.peakfile, self.phases, self.kernel_size, self.minpks, self.min_confidence, self.min_completeness)  # needed to define _GLOBALS vars
             for px in tqdm(self.xyi_uniq, desc="Mapping phases (sequential)"):
                 self.res[px] = self.best_phase_match(px)
     # ----------------------------
@@ -550,9 +554,8 @@ class PhaseMapper:
         fig = pl.figure(figsize=(10,5))
             
         # tth plot
-        h, b, _ = utils.compute_tth_histogram(self.peakfile, use_tthc=False,
-                                            tthmin = min_tth, tthmax = max_tth, tth_step = tth_step,
-                                            mask=mask, density=True)
+        h, b, _ = utils.compute_histogram(self.peakfile, 'tth', minval=min_tth, maxval=max_tth,
+                                          step_size=tth_step, mask=mask, density=True)
             
         pl.plot(b, h, '-', lw=.8, label='tth histogram')
             
@@ -630,7 +633,7 @@ class PhaseMapper:
 # --- Global variables for worker processes ---
 _GLOBALS = {}
 
-def _init_worker(peakfile, phases, kernel_size, minpks, min_confidence):
+def _init_worker(peakfile, phases, kernel_size, minpks, min_confidence, min_completeness=0.1):
     """Store the peakfile, phases and mapping parameters in the worker process."""
     global _GLOBALS
     _GLOBALS["peakfile"] = peakfile
@@ -638,6 +641,7 @@ def _init_worker(peakfile, phases, kernel_size, minpks, min_confidence):
     _GLOBALS["kernel_size"] = kernel_size
     _GLOBALS["minpks"] = minpks
     _GLOBALS["min_confidence"] = min_confidence
+    _GLOBALS["min_completeness"] = min_completeness
 
 
 def _best_phase_match_worker(px):
@@ -671,6 +675,7 @@ def _best_phase_match_worker(px):
     kernel_size = _GLOBALS["kernel_size"]
     global_minpks = _GLOBALS["minpks"]
     global_min_confidence = _GLOBALS["min_confidence"]
+    global_min_completeness = _GLOBALS["min_completeness"]
 
     # Default output for px if no best match can be found
     default_output = -1, 0, 0, 0, []
@@ -685,7 +690,7 @@ def _best_phase_match_worker(px):
               for p in phases.pnames
              ]
     min_completeness = [phases.get(p).min_completeness
-                      if hasattr(phases.get(p), 'min_completeness') else global_min_confidence
+                      if hasattr(phases.get(p), 'min_completeness') else global_min_completeness
                       for p in phases.pnames
                       ]
     
@@ -709,8 +714,9 @@ def _best_phase_match_worker(px):
     sum_I_px = np.sum(cf.norm_intensity[s])
 
      # --- completeness and uniqueness scores ---
-    completeness = sum_I_ki / sum_I_px
-    uniqueness = sum_I_ki_no_overlap / sum_I_ki
+    with np.errstate(divide='ignore', invalid='ignore'):
+        completeness = sum_I_ki / sum_I_px
+        uniqueness = sum_I_ki_no_overlap / sum_I_ki
 
     # --- phase-specific minpks / compl threshold ---
     # discard any phase that does not pass these custom thresholds
