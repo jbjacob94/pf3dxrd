@@ -29,7 +29,6 @@ import ImageD11.parameters
 import ImageD11.indexing
 import ImageD11.grain
 import ImageD11.sym_u
-from  ImageD11 import friedel_pairs
 
 from pf3dxrd import utils, pixelmap, peak_mapping, refine_ubi
 
@@ -421,7 +420,8 @@ def load_data(dsfile, pname, parfile=None, pksfile=None, xmapfile=None):
         Phase to index, must be in the pixel map phases.
     parfile, pksfile, xmapfile : str, optional
         Parameter, peak and pixel map files. Default: ds.parfile,
-        <dsname>_peaks_2d_labeled.h5 and <dsname>_xmap.h5 in the dataset folder.
+        ds.col2dfile (<dsname>_peaks_2d.h5, phase_ids added in fp2)
+        and <dsname>_xmap.h5 in the dataset folder.
 
     Returns
     -------
@@ -448,10 +448,7 @@ def load_data(dsfile, pname, parfile=None, pksfile=None, xmapfile=None):
     pid = cs.phase_id
  
     # load cf  + keep only peaks from the phase we want to index
-    cf = ImageD11.columnfile.columnfile(pksfile)
-    cf.parameters.loadparameters(parfile)
-    pair_type, _ = friedel_pairs.update_geometry_fpairs(cf, ds)   # y0 and dty unit from ds
-    print(f'geometry updated with {pair_type} pairs, y0 = {ds.y0}')
+    cf = utils.load_peaks(ds, pksfile, parfile)   # geometry from the Friedel pairs, y0 and dty unit from ds
     cf.filter(cf.phase_ids == pid)
     utils.get_colf_size(cf)
  
@@ -464,8 +461,7 @@ def _guess_paths(dsfile):
     """Default parfile, peakfile and pixel map file for a dataset file. Raises FileNotFoundError if one is missing."""
     ds = ImageD11.sinograms.dataset.load(dsfile)
     parfile  = ds.parfile
-    pksfile = os.path.join(_basedir(dsfile),
-                            _dsname(dsfile)+'_peaks_2d_labeled.h5')   # phase-labelled peaks (fp2)
+    pksfile = ds.col2dfile   # <dsname>_peaks_2d.h5, phase_ids added in fp2
     xmapfile = os.path.join(_basedir(dsfile),
                             _dsname(dsfile)+'_xmap.h5')
 

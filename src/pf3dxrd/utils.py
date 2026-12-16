@@ -14,7 +14,7 @@ import gc
 import fast_histogram
 import skimage.transform
 
-from ImageD11 import unitcell, blobcorrector, columnfile, refinegrains
+from ImageD11 import unitcell, blobcorrector, columnfile, refinegrains, friedel_pairs
 
 
 
@@ -34,7 +34,8 @@ def colf_to_hdf( colfile, hdffile, save_mode='minimal', name=None, compression='
         colfile : ImageD11.columnfile.columnfile or str
             Columnfile, or a file it can be loaded from.
         hdffile : str
-            Output file (overwritten if it exists).
+            Output file (overwritten if it exists). Written to a temporary file
+            first, then renamed, so the input file can be overwritten safely.
         save_mode : {'minimal', 'full'}
             'minimal' skips columns that updateGeometry can recompute (xl, tth, eta,
             g-vectors, ds, sx, sy, xi, yi, ...); 'full' saves all columns.
@@ -56,7 +57,8 @@ def colf_to_hdf( colfile, hdffile, save_mode='minimal', name=None, compression='
         else:
             c = columnfile.columnfile( colfile )
 
-        h = h5py.File( hdffile , 'w') # will overwrite if exists
+        tmpfile = hdffile + '.tmp'
+        h = h5py.File( tmpfile , 'w')
         opened = True
         
         if name is None:
@@ -99,7 +101,56 @@ def colf_to_hdf( colfile, hdffile, save_mode='minimal', name=None, compression='
                                   compression_opts=compression_opts )
         if opened:
             h.close()
-            
+        os.replace(tmpfile, hdffile)   # overwrite only once the file is complete
+
+
+def load_peaks(ds, pksfile=None, parfile=None, update_geometry=True):
+    """
+    Load the peakfile of a dataset, with its parameters and geometry.
+
+    Parameters
+    ----------
+    ds : ImageD11.sinograms.dataset.DataSet
+        Dataset (parfile and y0 are read from it).
+    pksfile : str, optional
+        Peakfile. Default: ds.col2dfile (<dsname>_peaks_2d.h5).
+    parfile : str, optional
+        Parameter file. Default: ds.parfile.
+    update_geometry : bool
+        Compute tth, eta, g-vectors (and sx, sy) with
+        friedel_pairs.update_geometry_fpairs if the peakfile has Friedel
+        pairs, else with cf.updateGeometry().
+
+    Returns
+    -------
+    cf : ImageD11.columnfile.columnfile
+    """
+    if pksfile is None:
+        pksfile = ds.col2dfile
+    cf = columnfile.columnfile(pksfile)
+    cf.parameters.loadparameters(ds.parfile if parfile is None else parfile)
+    if update_geometry:
+        if any(t.endswith('_pair_id') for t in cf.titles):
+            pair_type, _ = friedel_pairs.update_geometry_fpairs(cf, ds)
+            print(f'{pksfile}: {cf.nrows} peaks, geometry from {pair_type} pairs, y0 = {ds.y0}')
+        else:
+            cf.updateGeometry()
+            print(f'{pksfile}: {cf.nrows} peaks, no Friedel pairs')
+    return cf
+
+
+def save_peaks(cf, ds, pksfile=None, save_mode='minimal'):
+    """
+    Save a peakfile with colf_to_hdf. Default file: ds.col2dfile
+    (<dsname>_peaks_2d.h5). Use another pksfile for a peakfile with peaks removed
+    (filtered, subset), so that ds.col2dfile keeps all the peaks.
+    """
+    if pksfile is None:
+        pksfile = ds.col2dfile
+    colf_to_hdf(cf, pksfile, save_mode=save_mode)
+    print(f'{cf.nrows} peaks saved to {pksfile}')
+    return pksfile
+
 
 
 # Distortion corrections 
