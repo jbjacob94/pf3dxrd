@@ -21,13 +21,42 @@ from ImageD11 import unitcell, blobcorrector, columnfile, refinegrains, friedel_
 # columnfile conversion: to/from dict export to hdf5, etc.. Mostly customized functions derived from ImageD11.columnfile.py
 ########################################################################################
 
-def colf_to_hdf( colfile, hdffile, save_mode='minimal', name=None, compression='lzf', compression_opts=None):
+# LIST OF COLUMNS TO SAVE AS INTEGERS / FLOATS. UPDATED FROM IMAGED11
+# explicit dtypes keep large columnfiles small on disk and in memory
+HDF_INTS = columnfile.INTS + ['xyi', 'grain_ids']             # store as np.int32 : max ~ 2.14e9
+HDF_LONGINTS = ['fp_id', 'quadruplet_id']                    # store as np.int64 : max ~ 9.22e18 (+ every column ending in 'pair_id')
+HDF_SHORTINTS = ['h','k','l','xi','yi','phase_ids']          # store as np.int16 : max = 32767
+# col to exclude in "minimal" saving mode (can be recomputed with info from other columns, but takes a bit longer)
+HDF_MINIMAL_EXCLUDE = ['xl', 'yl', 'zl', 'tth', 'tthc', 'eta', 'gx', 'gy', 'gz', 'ds', 'dsc', 'sx', 'sy', 'r_dist', 'xi', 'yi']
+
+
+def hdf_dtype(colname):
+    """dtype used by colf_to_hdf for a column."""
+    if colname in HDF_SHORTINTS:
+        return np.int16
+    if colname in HDF_LONGINTS or colname.endswith('pair_id'):
+        return np.int64
+    if colname in HDF_INTS:
+        return np.int32
+    return np.float64
+
+
+def _peaks_group(h, name=None):
+    """hdf5 group of a peakfile: `name`, or the first group."""
+    if name is None:
+        name = list(h.keys())[0]
+    return h[name]
+
+
+def colf_to_hdf( colfile, hdffile, save_mode='minimal', name=None, compression='lzf', compression_opts=None,
+                 rows=None, exclude=None, append=False):
     
         """
         Save a columnfile to hdf5.
 
         Adapted from ImageD11.columnfile.colfile_to_hdf so that the columns added by
-        pf3dxrd are saved with a suitable dtype.
+        pf3dxrd are saved with a suitable dtype. Columns are written one at a time:
+        no copy of the whole table is made.
 
         Parameters
         ----------
@@ -43,19 +72,37 @@ def colf_to_hdf( colfile, hdffile, save_mode='minimal', name=None, compression='
             hdf5 group name. Default: the columnfile name, or 'peaks'.
         compression, compression_opts :
             Passed to h5py create_dataset.
+        rows : bool mask or index array, optional
+            Save only these rows (selected column by column).
+        exclude : list of str, optional
+            Columns not saved.
+        append : bool
+            Append the rows to an existing file written by colf_to_hdf (same
+            columns: the columns of the file must be in colfile; other columns of
+            colfile are ignored). The file is changed in place.
         """
-        # LIST OF COLUMNS TO SAVE AS INTEGERS / FLOATS. UPDATED FROM IMAGED11
-        # explicit dtypes keep large columnfiles small on disk and in memory
-        INTS   = columnfile.INTS + ['xyi', 'grain_ids']              # store as np.int32 : max ~ 2.14e9
-        LONGINTS = ['fp_id', 'quadruplet_id']                        # store as np.int64 : max ~ 9.22e18 (+ every column ending in 'pair_id')
-        SHORTINTS = ['h','k','l','xi','yi','phase_ids']              # store as np.int16 : max = 32767
-        FLOATS = columnfile.FLOATS + ['sx', 'sy', 'fp_dist', 'r_dist', 'norm_intensity'] # store as np.float64
-    
-    
         if isinstance(colfile, columnfile.columnfile):
             c = colfile
         else:
             c = columnfile.columnfile( colfile )
+
+        def coldata(t):
+            dat = getattr(c, t)
+            if rows is not None:
+                dat = dat[rows]
+            return dat.astype( hdf_dtype(t) )
+
+        if append:
+            with h5py.File(hdffile, 'a') as h:
+                g = _peaks_group(h, name)
+                missing = [t for t in g.keys() if t not in c.titles]
+                assert not missing, f'columns {missing} of {hdffile} are not in the columnfile'
+                for t in list(g.keys()):
+                    dat = coldata(t)
+                    n0 = g[t].shape[0]
+                    g[t].resize((n0 + len(dat),))
+                    g[t][n0:] = dat
+            return
 
         tmpfile = hdffile + '.tmp'
         h = h5py.File( tmpfile , 'w')
@@ -73,35 +120,54 @@ def colf_to_hdf( colfile, hdffile, save_mode='minimal', name=None, compression='
             g = h.create_group( name )
         g.attrs['ImageD11_type'] = 'peaks'
         
-        # col to exclude in "minimal" saving mode (can be recomputed with info from other columns, but takes a bit longer) 
-        exclude = ['xl', 'yl', 'zl', 'tth', 'tthc', 'eta', 'gx', 'gy', 'gz', 'ds', 'dsc', 'sx', 'sy', 'r_dist', 'xi', 'yi']
+        excl = list(exclude) if exclude is not None else []
         if save_mode == 'minimal':
-            cols = [col for col in c.titles if col not in exclude]
-        else:
-            cols = c.titles
+            excl += HDF_MINIMAL_EXCLUDE
+        cols = [col for col in c.titles if col not in excl]
         
         for t in cols:
-            if t in SHORTINTS:
-                ty = np.int16
-            elif t in LONGINTS or t.endswith('pair_id'):
-                ty = np.int64
-            elif t in INTS:
-                ty = np.int32
-            else:
-                ty = np.float64
-            # print "adding",t,ty
-            dat = getattr(c, t).astype( ty )
-            if t in list(g.keys()):
-                if g[t].shape != dat.shape:
-                    g[t].resize( dat.shape )
-                g[t][:] = dat
-            else:
-                g.create_dataset( t, data = dat,
-                                  compression=compression,
-                                  compression_opts=compression_opts )
+            dat = coldata(t)
+            g.create_dataset( t, data = dat, maxshape = (None,),   # resizable: rows can be appended
+                              compression=compression,
+                              compression_opts=compression_opts )
+            del dat
         if opened:
             h.close()
         os.replace(tmpfile, hdffile)   # overwrite only once the file is complete
+
+
+def add_column_to_hdf(hdffile, colname, values, rows=None, fill=-1, name=None):
+    """
+    Write one column into a peakfile saved with colf_to_hdf, in place (the other
+    columns are not read: no need to load the peakfile).
+
+    Parameters
+    ----------
+    hdffile : str
+        Peakfile.
+    colname : str
+        Column name (replaced if it exists). dtype: see hdf_dtype.
+    values : ndarray
+        Column values: one per row of the file, or one per entry of rows.
+    rows : index array or bool mask, optional
+        Rows of the file to set; the others get `fill`.
+    fill : scalar
+        Value of the rows not in `rows`.
+    name : str, optional
+        hdf5 group. Default: the first group of the file.
+    """
+    with h5py.File(hdffile, 'a') as h:
+        g = _peaks_group(h, name)
+        nrows = g[list(g.keys())[0]].shape[0]
+        if rows is None:
+            col = np.asarray(values).astype(hdf_dtype(colname))
+        else:
+            col = np.full(nrows, fill, dtype=hdf_dtype(colname))
+            col[rows] = values
+        assert len(col) == nrows, f'{len(col)} values for {nrows} rows'
+        if colname in g:
+            del g[colname]
+        g.create_dataset(colname, data=col, maxshape=(None,), compression='lzf')
 
 
 def load_peaks(ds, pksfile=None, parfile=None, update_geometry=True):
@@ -139,16 +205,19 @@ def load_peaks(ds, pksfile=None, parfile=None, update_geometry=True):
     return cf
 
 
-def save_peaks(cf, ds, pksfile=None, save_mode='minimal'):
+def save_peaks(cf, ds, pksfile=None, save_mode='minimal', rows=None, exclude=None, append=False):
     """
-    Save a peakfile with colf_to_hdf. Default file: ds.col2dfile
-    (<dsname>_peaks_2d.h5). Use another pksfile for a peakfile with peaks removed
-    (filtered, subset), so that ds.col2dfile keeps all the peaks.
+    Save a peakfile with colf_to_hdf (column by column, no copy of the table).
+
+    Default file: ds.col2dfile (<dsname>_peaks_2d.h5). rows, exclude, append:
+    see colf_to_hdf. Peaks removed from ds.col2dfile go to another file (e.g.
+    <dsname>_peaks_2d_junk.h5) so that no peak is lost.
     """
     if pksfile is None:
         pksfile = ds.col2dfile
-    colf_to_hdf(cf, pksfile, save_mode=save_mode)
-    print(f'{cf.nrows} peaks saved to {pksfile}')
+    colf_to_hdf(cf, pksfile, save_mode=save_mode, rows=rows, exclude=exclude, append=append)
+    n = cf.nrows if rows is None else len(np.arange(cf.nrows)[rows])
+    print(f'{n} peaks {"appended" if append else "saved"} to {pksfile}')
     return pksfile
 
 
