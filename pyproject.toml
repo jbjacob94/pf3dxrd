@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -9,11 +9,9 @@ description = "Processing scanning 3D X-ray diffraction data using Friedel pairs
 readme = "README.md"
 authors = [{ name = "Jean-Baptiste Jacob", email = "jean-baptiste.jacob@esrf.fr" }]
 requires-python = ">=3.9"
-license = { text = "GPL-2.0-or-later" }
-classifiers = [
-  "License :: OSI Approved :: GNU General Public License v2 or later (GPLv2+)",
-  "Programming Language :: Python :: 3",
-]
+license = "GPL-2.0-or-later"
+license-files = ["LICENSE"]
+classifiers = ["Programming Language :: Python :: 3"]
 dependencies = [
   # Friedel pair code (friedel_pairs, match_fpairs_s3dxrd) is only on this fork for now
   "ImageD11 @ git+https://github.com/jbjacob94/ImageD11.git@master",
