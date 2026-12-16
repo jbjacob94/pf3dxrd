@@ -1111,10 +1111,10 @@ class Pixelmap:
             ax.set_axis_off()
 
         # scaling cmap
-        if autoscale:
-            m = np.all([data != 0, data != -1, np.isfinite(data)], axis=0)
+        m = np.all([data != 0, data != -1, np.isfinite(data)], axis=0) if autoscale else None
+        if autoscale and m.any():
             low, up = np.percentile(data[m], hist_tails_cut)
-        else:
+        else:   # no autoscale, or no valid data (e.g. all NaN)
             low, up = kwargs.get('vmin'), kwargs.get('vmax')
 
         plot_kwargs = {k: v for k, v in kwargs.items() if k not in ('vmin', 'vmax')} # exclude vmin/vmax to avoid TypeError
@@ -1374,7 +1374,8 @@ class Pixelmap:
                                                                      global_mask = m_selec.reshape(nx,ny), local_mask=None,
                                                                      threshold_deg=smooth_threshold)
             Umats = Umats_smooth.reshape(nx*ny,3,3)
-        ori = uc.get_orix_orien_fast(Umats)
+        m_selec &= np.isfinite(Umats).all(axis=(1, 2))   # not indexed: U = NaN
+        ori = uc.get_orix_orien_fast(Umats[m_selec])
        
         # get rgb map from ipf orientations
         if ipf_directions == 'xyz':
@@ -1387,8 +1388,8 @@ class Pixelmap:
             rgb_maps = {tuple(axis): np.asarray(axis) for axis in ipf_directions}
 
         for key, axis in rgb_maps.items():
-            rgb = uc.get_ipf_colour_from_orix_orien(ori, axis=axis)
-            rgb[~m_selec, :] = 0  # set non-selected pixels to black
+            rgb = np.zeros((len(m_selec), 3))   # non-selected pixels in black
+            rgb[m_selec] = uc.get_ipf_colour_from_orix_orien(ori, axis=axis)
             rgb_maps[key] = rgb
 
         return rgb_maps
