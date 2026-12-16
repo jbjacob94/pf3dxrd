@@ -623,7 +623,7 @@ def split_xy_chunks(cf,ds, nx, ny, doplot=True):
     Parameters
     ----------
     cf : ImageD11.columnfile.columnfile
-        Peakfile with sx, sy and fp_id.
+        Peakfile with sx, sy.
     ds : ImageD11.sinograms.dataset.DataSet
         Dataset (gives ybinedges).
     nx, ny : int
@@ -640,7 +640,7 @@ def split_xy_chunks(cf,ds, nx, ny, doplot=True):
     xbins = np.linspace(ds.ybinedges.min(), ds.ybinedges.max(), nx+1)
     ybins = np.linspace(ds.ybinedges.min(), ds.ybinedges.max(), ny+1)
     
-    cf.setcolumn(-1*(np.ones_like(cf.fp_id)), 'chunk_id')
+    cf.setcolumn(np.full(cf.nrows, -1, dtype=np.int32), 'chunk_id')   # no fp_id column with the new ImageD11 pairing
     chunk_labels = np.arange(nx*ny)
     
     # chunk splitting

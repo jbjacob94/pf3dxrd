@@ -21,6 +21,7 @@ import ImageD11.columnfile
 import ImageD11.grain
 import ImageD11.refinegrains
 import ImageD11.unitcell
+from ImageD11 import friedel_pairs
 import ImageD11.sinograms.tensor_map as tensor_map
 
 from orix import plot as opl, quaternion as oq, vector as ovec
@@ -87,7 +88,8 @@ class Pixelmap:
         Parameters
         ----------
         match_tensor_map : bool
-            Flip both grid axes to match the ImageD11 TensorMap convention.
+            Flip both grid axes (old plot convention, kept for older notebooks).
+            The unflipped grid is already in TensorMap (Y, X) order.
 
         Returns
         -------
@@ -137,12 +139,13 @@ class Pixelmap:
         phase_dict_tmap = {cs.phase_id:cs.to_ImageD11_unitcell() for cs in phase_dict.values()}
 
         # get xmap as a grid
-        xmap_g = self.as_grid(match_tensor_map=True)
+        xmap_g = self.as_grid()   # (y, x) grid = TensorMap (Y, X) order, no flip (same orientation as plot)
         isnan = np.isnan(np.linalg.det(xmap_g.U))
         xmap_g.phase_ids[isnan] = -1
         
         tmap = tensor_map.TensorMap(maps={t:xmap_g.get(t)[np.newaxis,...] for t in xmap_g.titles()},
-                                    phases = phase_dict_tmap)
+                                    phases = phase_dict_tmap,
+                                    steps = [1., self.grid.pixel_size, self.grid.pixel_size])
         tmap.get_ipf_maps()
         del xmap_g
         return tmap
@@ -1888,8 +1891,8 @@ def create_from_dataset(ds, h5name = None, pixel_unit=None):
     h5name : str, optional
         Pixel map file. Default: <dsname>_xmap.h5 in the working directory.
     pixel_unit : str, optional
-        Pixel unit, with pixel size ds.ystep. Default: um (ystep x 1000 if the
-        dty motor is diffty).
+        Pixel unit, with pixel size ds.ystep. Default: um, pixel size
+        ystep x friedel_pairs.guess_dty_unit_from_ds(ds) (x 1000 for diffty).
 
     Returns
     -------
@@ -1909,12 +1912,10 @@ def create_from_dataset(ds, h5name = None, pixel_unit=None):
         xmap.grid.pixel_size = ds.ystep
         xmap.grid.pixel_unit = pixel_unit
     
-    elif ds.dtymotor == 'diffty':
-        xmap.grid.pixel_size = ds.ystep * 1000
-        xmap.grid.pixel_unit = 'µm'
     else:
-        xmap.grid.pixel_size = ds.ystep
-        xmap.grid.pixel_unit = 'µm'
+        # dty unit in micron from the dty motor name (ImageD11 table: dty -> 1, diffty -> 1000)
+        xmap.grid.pixel_size = ds.ystep * friedel_pairs.guess_dty_unit_from_ds(ds)
+        xmap.grid.pixel_unit = 'um'
 
     return xmap
         

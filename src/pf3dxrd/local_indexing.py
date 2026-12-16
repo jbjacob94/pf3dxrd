@@ -451,7 +451,8 @@ def load_data(dsfile, pname, parfile=None, pksfile=None, xmapfile=None):
     # load cf  + keep only peaks from the phase we want to index
     cf = ImageD11.columnfile.columnfile(pksfile)
     cf.parameters.loadparameters(parfile)
-    friedel_pairs.update_geometry_fpairs(cf, ds)
+    pair_type, _ = friedel_pairs.update_geometry_fpairs(cf, ds)   # y0 and dty unit from ds
+    print(f'geometry updated with {pair_type} pairs, y0 = {ds.y0}')
     cf.filter(cf.phase_ids == pid)
     utils.get_colf_size(cf)
  
