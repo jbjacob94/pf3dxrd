@@ -170,6 +170,44 @@ def add_column_to_hdf(hdffile, colname, values, rows=None, fill=-1, name=None):
         g.create_dataset(colname, data=col, maxshape=(None,), compression='lzf')
 
 
+def hdf_copy_rows(src, dst, rows, name=None, compression='lzf'):
+    """
+    Copy rows of a peakfile to another hdf5 file, column by column (the peakfile
+    is not loaded). If dst exists, the rows are appended to it (its columns
+    must be in src).
+
+    Parameters
+    ----------
+    src, dst : str
+        Source and destination hdf5 files.
+    rows : bool mask or index array
+        Rows of src to copy.
+    name : str, optional
+        hdf5 group of src. Default: the first group.
+    """
+    with h5py.File(src, 'r') as hs:
+        gs = _peaks_group(hs, name)
+        if os.path.exists(dst):
+            with h5py.File(dst, 'a') as hd:
+                gd = _peaks_group(hd)
+                missing = [t for t in gd.keys() if t not in gs]
+                assert not missing, f'columns {missing} of {dst} are not in {src}'
+                for t in list(gd.keys()):
+                    dat = gs[t][()][rows].astype(gd[t].dtype)
+                    n0 = gd[t].shape[0]
+                    gd[t].resize((n0 + len(dat),))
+                    gd[t][n0:] = dat
+        else:
+            tmpfile = dst + '.tmp'
+            with h5py.File(tmpfile, 'w') as hd:
+                gd = hd.create_group(os.path.basename(dst))
+                gd.attrs['ImageD11_type'] = 'peaks'
+                for t in gs.keys():
+                    dat = gs[t][()][rows].astype(hdf_dtype(t))
+                    gd.create_dataset(t, data=dat, maxshape=(None,), compression=compression)
+            os.replace(tmpfile, dst)
+
+
 def load_peaks(ds, pksfile=None, parfile=None, update_geometry=True):
     """
     Load the peakfile of a dataset, with its parameters and geometry.
