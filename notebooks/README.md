@@ -160,7 +160,7 @@ Each candidate UBI is then expanded to `flip.dot(ubi)` for every flip and scored
 
 - **Grain boundaries and labels.** `calcGrains` finds grain boundaries from misorientation, similar to MTEX `calcGrains`. A pixel is a boundary when its misorientation with a neighbour (left-right, top-bottom) is above `threshold_deg`. Grains are the connected domains of at least `min_grain_size` pixels. It runs one phase at a time and writes `gb_<phase>`, `gb_misorientation_<phase>` and `grain_id`. `add_grains_from_map` then creates the grain objects in `xmap.grains.dict`.
 - **Plotting boundaries.** Plots take `show_gb=True`, with a phase, plus `gb_color` and `gb_res_fact`, a finer grid for thinner boundaries. `add_grain_boundaries` adds more boundary layers to an existing plot.
-- **Denoising.** For noisy maps, `orientation.local_orientation_smooth_orix` smooths orientations before segmentation. It is very basic. Write the result to a separate column, never over `U`.
+- **Denoising.** For noisy maps, `orientation.local_orientation_smooth_orix` smooths orientations before segmentation, for each phase in `phases_to_denoise`. It is very basic. The result goes to `U_smooth`, only within each phase mask, never over `U`.
 - **Grain refinement.**
   1. `map_pks_to_grains` gives each peak the grain of its pixel.
   2. Each grain's peaks are merged by hkl, with outliers excluded.
