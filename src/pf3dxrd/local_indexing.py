@@ -898,12 +898,12 @@ def _strong_peaks(intensities, frac=0.9, min_peaks=3, max_peaks=None):
 ######################################################################
  
 def get_grain_props(UBI):
-    """U and unit cell of a UBI (zeros if ImageD11.grain fails)."""
+    """U and unit cell of a UBI (NaN if ImageD11.grain fails, e.g. degenerate UBI)."""
     try:
         g = ImageD11.grain.grain(UBI)
         return g.U, g.unitcell
-    except Exception as e:   
-        return np.zeros((3,3)), np.zeros(6)
+    except Exception:
+        return np.full((3,3), np.nan), np.full(6, np.nan)
  
  
 def update_xmap(xmap, xyi_selec, results, pname, drlv2_max = 0.1, overwrite = True, loginfo=False):
