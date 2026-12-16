@@ -31,7 +31,7 @@ Check the installed version with `pf3dxrd.__version__` or `pip show pf3dxrd`.
 
 ## Dependencies
 
-The Friedel pair code is for now only on the [jbjacob94/ImageD11](https://github.com/jbjacob94/ImageD11) fork, which pip installs from GitHub. The other dependencies (orix, Dans_Diffraction, diffpy.structure, healpy, numba, ...) are listed in `pyproject.toml` and installed automatically.
+The Friedel pair code (`ImageD11.friedel_pairs`, `ImageD11.match_fpairs_s3dxrd`) is on the ImageD11 master branch, but not yet in a PyPI release (2.1.3), so pip installs ImageD11 from [GitHub](https://github.com/FABLE-3DXRD/ImageD11). The other dependencies (orix, Dans_Diffraction, diffpy.structure, healpy, numba, ...) are listed in `pyproject.toml` and installed automatically.
 
 On the ESRF Jupyter and SLURM nodes, the conda environments ship an older ImageD11. The notebooks therefore load ImageD11 from a git checkout (`IMAGED11_PATH`, `CHECKOUT_PATH` in their parameters cell). SLURM jobs submitted from pf3dxrd run with the same Python, ImageD11 and pf3dxrd as the session that submitted them.
 
