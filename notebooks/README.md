@@ -65,14 +65,18 @@ Tolerances (see `ImageD11.match_fpairs_s3dxrd.Options`):
 - `tol_ang_g` (deg): angle between g1 and the expected direction of its mate.
 - `tol_dg_rel`: relative difference of |g|, about 2 × sample radius / distance.
 - `tol_eta` (deg): η tolerance.
-- `tol_logI`: maximum |log10(I1 / I2)|. None means no intensity limit.
-- `k_neighbours`: number of candidates per peak.
+- `k_neighbours`: number of candidates per peak (16 by default in the notebooks).
+- `intensity_weight`: the matching cost is distance + w |ln(I1 / I2)|, so peaks of similar intensity are preferred (keep w <= 1; None: distance only). Preferred to a hard intensity limit (`tol_logI`).
+- `assignment`: one-to-one matching, `'greedy'` (shortest cost first, fast) or `'optimal'` (smallest total cost, slower).
+- `autoscale`: a pilot search sets the scales of the search space from the spread of true pairs.
+
+Quadruplets are off by default in fp1 (`find_quadruplets`).
 
 `update_geometry_fpairs` then recomputes 2θ, η and g of the paired peaks from their source position. It uses the first pair type found, in the order omega, eta, horizontal. The source maps and the 2θ histogram before and after this update check the pairing.
 
 `filter_peaks` (off by default) removes the weak, small and high-d* peaks (detector corners) before pairing, and the unpaired peaks after it. The paired peaks then go to `_peaks_2d_paired.h5`.
 
-**fp1b** runs `ImageD11.match_fpairs_s3dxrd` on a list of datasets, with the tolerances tuned in fp1. Output: the pair columns in `<dsname>_peaks_2d.h5`, plus a `friedel_pairs/` folder (log, plots, SLURM files) next to each dataset.
+**fp1b** (`fp1b_match_friedel_pairs_batch`) runs `ImageD11.match_fpairs_s3dxrd` on a list of datasets, with the same defaults as fp1 and the SLURM options (`memory_profile` records the memory used at each step). Output: the pair columns in `<dsname>_peaks_2d.h5`, plus a `friedel_pairs/` folder (log, plots, SLURM files) next to each dataset.
 
 ## fp2 phase mapping
 
