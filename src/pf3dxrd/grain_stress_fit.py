@@ -1,9 +1,13 @@
-# functions to compute strain and stress from a list of grains or a pixel map
+"""
+Strain and stress from UBI matrices, for pixels or grains of a pixelmap.
+
+Uses ImageD11.stress.EpsSigSolver with the elastic constants stored in the
+phase CS (see crystal_structure.CS.add_elastic_constants).
+"""
+
 import numpy as np
 from tqdm import tqdm
 
-import ImageD11.grain, ImageD11.stress
-from pf3dxrd import pixelmap, crystal_structure
 
 
 
@@ -11,34 +15,44 @@ from pf3dxrd import pixelmap, crystal_structure
 ###############################################################
 def solve_strain_stress(EpsSigSolver, ubis, pname, **kwargs):
     """
-    routine for EpsSigSolver to compute strain and stress properties for a list of ubis. Keyword arguments control which properties 
-    are computed (deviatoric, invariant, grain/lab reference frame, etc.)
-    
+    Compute strain and stress for a list of UBIs with an EpsSigSolver.
+
+    Results are not returned: they are stored as attributes of `EpsSigSolver`
+    (eps_*, sigma_*, ...).
+
     Parameters
     ----------
-    EpsSigSolver : EpsSigSolver object from ImageD11.stress, which should contain a set of elastic constants and a reference unit cell.
-    ubis (list)  : lsit of grain ubis
-    pname (str)  : phase name
-    
-    **kwargs (dict) : keyword arguments to control what should be computed. variables set up by kwargs are:
-                      m_exponent (float)    : exponent for the Seth-Hill finite strain tensors E = 1/2m (U^2m - I)
-                      reference_frame (str) : reference frame in which strain and stress are computed. 'Lab' or 'Grain'
-                      output_format (str)   : output format for strain / stress. One of 'tensor','voigt','mandel','xfab','default'
-                      deviatoric (bool)     : compute deviatoric tensors
-                      invariants (bool)     : compute invariants
-                      principal_components  : compute principal components
-                      deviatoric_pc (bool)  : return principal components of the deviatoric tensors if it is selected. Default is Faulse
-    
-    Outputs are not directly returned but added as new instances to EpsSigSolver
+    EpsSigSolver : ImageD11.stress.EpsSigSolver
+        Solver holding the elastic constants and the reference unit cell.
+    ubis : list of (3, 3) arrays
+        UBI matrices.
+    pname : str
+        Phase name (not used).
+    **kwargs
+        m_exponent : float
+            Exponent m of the Seth-Hill finite strain E = 1/2m (U^2m - I). Default 1.
+        reference_frame : {'Lab', 'Grain'}
+            Frame in which strain and stress are computed. Default 'Lab'.
+        output_format : {'tensor', 'voigt', 'mandel', 'xfab', 'default'}
+            Format of strain and stress. Default 'default'.
+        deviatoric : bool
+            Compute deviatoric tensors. Default False.
+        invariants : bool
+            Compute invariants. Default False.
+        principal_components : bool
+            Compute principal components. Default False.
+        deviatoric_pc : bool
+            Principal components of the deviatoric tensors instead (needs
+            deviatoric=True). Default False.
     """
     # extract keyword arguments
-    m_exponent = kwargs.get('m_exponent', None)
-    reference_frame = kwargs.get('reference_frame', None)
-    output_format = kwargs.get('output_format', None)
-    deviatoric = kwargs.get('deviatoric', None)
-    invariants = kwargs.get('invariants', None)
-    principal_components = kwargs.get('principal_components', None)
-    deviatoric_pc = kwargs.get('deviatoric_pc', None)
+    m_exponent = kwargs.get('m_exponent', 1)
+    reference_frame = kwargs.get('reference_frame', 'Lab')
+    output_format = kwargs.get('output_format', 'default')
+    deviatoric = kwargs.get('deviatoric', False)
+    invariants = kwargs.get('invariants', False)
+    principal_components = kwargs.get('principal_components', False)
+    deviatoric_pc = kwargs.get('deviatoric_pc', False)
     
     assert reference_frame in ['Lab','Grain'], 'reference_frame must be either "Lab" or "Grain" '
     assert output_format in ['tensor','default','voigt','mandel','xfab'], 'unrecognized output format'
@@ -86,21 +100,34 @@ def solve_strain_stress(EpsSigSolver, ubis, pname, **kwargs):
 
     
 def xmap_strain_stress_px(xmap, pname, stress_unit='MPa', B0 = None, overwrite_xmap=False, verbose=False, **kwargs):
-    """ 
-    compute strain and stress properties for pixel ubis in xmap, and update xmap data columns
-    
+    """
+    Compute strain and stress for the pixel UBIs of one phase and add them to xmap.
+
+    Each strain / stress property of the solver is added as a data column of
+    xmap ('eps' renamed 'strain', 'sigma' renamed 'stress'), with inf for pixels
+    outside the phase.
+
     Parameters
     ----------
-    xmap        : pixelmap object. Must contain a UBI column (ie, indexing must have been done previously)
-    pname (str) : name of the phase to select in xmap. mist be in xmap.phases
-    stress_unit : str, give unit of stress defined with the elastic parameters
-    B0 (array)  : reference unit cell shp (6,1). If not provided, reference cell stored in xmap.phase.pname is used 
-    overwrite_xmap (bool) : overwrite previous strain/stress data columns
-    kwargs : keyword arguments ot pass to solve_strain_stress (see docstring of solve_strain_stress for more details)
+    xmap : pixelmap.Pixelmap
+        Pixel map with a UBI column (indexing done).
+    pname : str
+        Phase name, must be in xmap.phases.
+    stress_unit : str
+        Unit of the elastic constants.
+    B0 : array, shape (6,), optional
+        Reference cell [a, b, c, alpha, beta, gamma]. Default: cell of the phase
+        in xmap.phases.
+    overwrite_xmap : bool
+        Overwrite existing strain / stress columns.
+    verbose : bool
+        Print the columns added.
+    **kwargs
+        Passed to solve_strain_stress.
     """
     # initialize strain stress solver
     cs = xmap.phases.get(pname).copy()
-    pxsel = xmap.get_phase_mask(pname)
+    pxsel = xmap.get_phase_mask(pname) & np.isfinite(xmap.UBI).all(axis=(1, 2))  # skip non-indexed pixels (NaN UBI)
     ubis = xmap.UBI[pxsel]
     
     if B0 is not None:
@@ -117,7 +144,7 @@ def xmap_strain_stress_px(xmap, pname, stress_unit='MPa', B0 = None, overwrite_x
     # select data columns to add to xmap
     alldata = [d for d in dir(ess) if any(['eps' in d, 'sigma' in d])]  # all strain / stress related columns
     
-    output_format =  kwargs.get('output_format', None)
+    output_format =  kwargs.get('output_format', 'default')
     if not output_format or output_format=='tensor':
         to_keep  = alldata
     else:
@@ -146,20 +173,30 @@ def xmap_strain_stress_px(xmap, pname, stress_unit='MPa', B0 = None, overwrite_x
         
 
 def xmap_strain_stress_grains(xmap, pname, stress_unit='MPa', B0 = None, overwrite_xmap=False, **kwargs):
-    """ 
-    compute strain and stress properties for pixel ubis in xmap, and update xmap data columns
-    
+    """
+    Compute strain and stress for the grain UBIs of one phase and map them on xmap.
+
+    Each property is set as a grain attribute and mapped on the grid with
+    xmap.map_grain_prop ('eps' renamed 'strain', 'sigma' renamed 'stress').
+
     Parameters
     ----------
-    xmap        : pixelmap object. Must contain a UBI column (ie, indexing must have been done previously)
-    pname (str) : name of the phase to select in xmap. mist be in xmap.phases
-    stress_unit : str, give unit of stress defined with the elastic parameters
-    B0 (array)  : reference unit cell shp (6,1). If not provided, reference cell stored in xmap.phase.pname is use 
-    overwrite_xmap (bool) : overwrite previous strain/stress data columns
-    kwargs : keyword arguments ot pass to solve_strain_stress (see docstring of solve_strain_stress for more details)
+    xmap : pixelmap.Pixelmap
+        Pixel map with grains.
+    pname : str
+        Phase name, must be in xmap.phases.
+    stress_unit : str
+        Unit of the elastic constants.
+    B0 : array, shape (6,), optional
+        Reference cell [a, b, c, alpha, beta, gamma]. Default: cell of the phase
+        in xmap.phases.
+    overwrite_xmap : bool
+        Not used.
+    **kwargs
+        Passed to solve_strain_stress.
     """
     # initialize strain stress solver
-    cs = xmap.phases.get(pname)
+    cs = xmap.phases.get(pname).copy()
     glist = xmap.grains.select_by_phase(pname)
     ubis = xmap.grains.get_all('ubi', pname)
     
@@ -169,7 +206,7 @@ def xmap_strain_stress_grains(xmap, pname, stress_unit='MPa', B0 = None, overwri
     
     ess = cs.to_EpsSigSolver()  
     ess.stress_unit=stress_unit
-    print(f'computing strain with d_zero unitcell: {B0}')
+    print(f'computing strain with d_zero unitcell: {ess.unitcell}')
     
     # compute strain and stress for selected grains
     solve_strain_stress(ess, ubis, pname, **kwargs)
@@ -177,7 +214,7 @@ def xmap_strain_stress_grains(xmap, pname, stress_unit='MPa', B0 = None, overwri
     # select data columns to add to xmap
     alldata = [d for d in dir(ess) if any(['eps' in d, 'sigma' in d])]  # all strain / stress related columns
     
-    output_format =  kwargs.get('output_format', None)
+    output_format =  kwargs.get('output_format', 'default')
     if not output_format or output_format=='tensor':
         to_keep  = alldata
     else:

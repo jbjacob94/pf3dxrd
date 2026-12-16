@@ -4,7 +4,7 @@ Orientation / pole-figure density plotting for a list of orientations without po
 Core idea
 ---------
 Any density estimate done on a regular (theta, phi) grid blows up near the
-poles because grid-cell *area* shrinks to zero there. This script instead:
+poles because grid-cell *area* shrinks to zero there. This module instead:
 
   1. Estimates the density with a von Mises-Fisher (spherical Gaussian)
      kernel, summed over the input unit vectors -- scipy.stats.vonmises_fisher.
@@ -17,7 +17,7 @@ poles because grid-cell *area* shrinks to zero there. This script instead:
 
 Works for:
   - generic 3D orientation data (any Nx3 array of vectors, need not be
-    crystallographic) via `vmf_kde_healpix` + `plot_mollweide`
+    crystallographic) via `vmf_kde` + `plot_mollweide`
   - crystallographic poles (antipodal, i.e. v ~ -v) via `antipodal=True`
     and `plot_pole_figure`
 """
@@ -29,7 +29,6 @@ import matplotlib.pyplot as plt
 
 import ImageD11.unitcell
 import orix.vector as ovec
-from pf3dxrd import crystal_structure
 
 
 
@@ -38,20 +37,25 @@ from pf3dxrd import crystal_structure
 # --------------------------------------------------------------------------
 def get_poles(cs, orient_mats, miller, symmetrise=False):
     """
-    Extract pole directions for a set of grain orientations.
+    Pole directions (in the sample frame) for a set of orientations.
 
     Parameters
     ----------
-    cs : crystal structure object
-    orient_mats : (N,3,3) array of orientation matrices
-    miller : array-like, shape (M, 3) or (M, 4)
-        Direction indices. 3 columns -> standard Miller [uvw]; 4 columns ->
-        Miller-Bravais [uvtw] (hexagonal/trigonal 4-index notation, with the
-        redundant index t = -(u+v)). Auto-detected from the trailing
-        dimension of `miller` -- no need to pass the convention explicitly.
+    cs : crystal_structure.CS
+        Phase.
+    orient_mats : ndarray, shape (N, 3, 3)
+        Orientation matrices.
+    miller : array_like, shape (M, 3) or (M, 4)
+        Direction indices: 3 columns for Miller [uvw], 4 columns for
+        Miller-Bravais [UVTW] (t = -(u+v)). Detected from the last dimension.
     symmetrise : bool
-        Expand each direction to its full point-group-equivalent family
-        before computing poles (see note below on when this makes sense).
+        Expand each direction to its family of symmetry-equivalent directions.
+
+    Returns
+    -------
+    orix.vector.Miller
+        Poles, outer product of the N orientations and the M (or symmetrised)
+        directions.
     """
     uc = ImageD11.unitcell.unitcell(cs.cell, symmetry=cs.spg_no)
     sym = cs.orix_phase.point_group
@@ -79,9 +83,35 @@ def get_poles(cs, orient_mats, miller, symmetrise=False):
 
 def estimate_pole_densities(cs, orient_mats, miller_list, symmetrise=True, kappa=50, nside=32, downsampling_fact=None, cutoff_sigma=6.):
     """
-    Estimate pole densities for a list of crystallographic orientations.
-    
-    See odf.vmf_kde for details
+    Pole density on the sphere for each direction in `miller_list`.
+
+    Poles from get_poles, then von Mises-Fisher KDE (vmf_kde) on a HEALPix grid.
+
+    Parameters
+    ----------
+    cs : crystal_structure.CS
+        Phase.
+    orient_mats : ndarray, shape (N, 3, 3)
+        Orientation matrices.
+    miller_list : list of array_like
+        Directions, one density per entry (see get_poles).
+    symmetrise : bool
+        Expand each direction to its symmetry-equivalent family.
+    kappa : float
+        VMF concentration (see vmf_kde).
+    nside : int
+        HEALPix resolution (see vmf_kde).
+    downsampling_fact : float, optional
+        Keep a random fraction of the poles, between 0 and 1.
+    cutoff_sigma : float
+        See vmf_kde.
+
+    Returns
+    -------
+    densities : list of ndarray
+        One density map per direction.
+    nsides : list of int
+        HEALPix nside of each map.
     """
 
     densities = []
@@ -190,7 +220,7 @@ def vmf_kde(vectors, kappa=50.0, nside=64, antipodal=True,
 # 3a. Generic full-sphere view (any 3D orientation data)
 # --------------------------------------------------------------------------
 def plot_mollweide(density, nside, title="Orientation density", cmap="viridis"):
-    """Quick full-sphere view using healpy's Mollweide projection."""
+    """Full-sphere view of a HEALPix density map (healpy Mollweide projection)."""
     # nside is inferred from len(density); kept as an argument for API symmetry
     # with plot_pole_figure and for clarity at the call site.
     hp.mollview(density, title=title, cmap=cmap, unit="density")
@@ -229,19 +259,34 @@ def _resample_to_equal_area_grid(density, nside, grid_n=250):
 def plot_pole_figure(density, nside, ax=None, grid_n=250, levels=12,
                     scale='density', title=None, add_colorbar=True, **kwargs):
     """
-    Resample a HEALPix density map onto a Lambert equal-area (Schmidt) net
-    and render it as a standard circular pole figure. Bilinear interpolation
-    (hp.get_interp_val) keeps the center (the pole) smooth -- no artifacts.
+    Plot a HEALPix density map as a circular pole figure.
+
+    The map is resampled on a Lambert equal-area (Schmidt) net with bilinear
+    interpolation (hp.get_interp_val), so the centre (the pole) stays smooth.
 
     Parameters
     ----------
-    density, nside : outputs of vmf_kde_healpix
-    ax : matplotlib axes, optional (created if None)
-    grid_n : resolution of the square sampling grid before masking to a disc
-    levels : int or array-like, passed to contourf
-    scale (str): "density" (default) or "mrd"
-                 "density" plots `density` as-is (sums to 1 over the sphere)
-                 "mrd" rescales to multiples-of-random-distribution (uniform = 1)
+    density, nside :
+        Outputs of vmf_kde.
+    ax : matplotlib Axes, optional
+        Created if None.
+    grid_n : int
+        Size of the square sampling grid before masking to a disc.
+    levels : int or array_like
+        Passed to contourf.
+    scale : {'density', 'mrd'}
+        'density' plots the density as is (sums to 1 over the sphere); 'mrd'
+        rescales to multiples of random distribution (uniform = 1).
+    title : str, optional
+        Axes title.
+    add_colorbar : bool
+        Add a colour bar.
+    **kwargs
+        Passed to contourf.
+
+    Returns
+    -------
+    ax : matplotlib Axes
     """
     
     if scale not in ("density", "mrd"):
@@ -274,26 +319,31 @@ def plot_pole_figures_grid(densities, nsides, miller_list, ncols=None,
                            panel_size=3.0, grid_n=250, levels=12,
                            suptitle=None, scale="density", **kwargs):
     """
-    Plot a list of pole-figure densities (e.g. one per {hkl}) on a shared
-    multi-panel figure with one global colorbar.
+    Plot several pole figure densities (e.g. one per direction) with one colour bar.
 
     Parameters
     ----------
-    densities : list of (npix,) arrays -- outputs of vmf_kde_healpix, one
-        per Miller index (must be normalized the same way, i.e. all from
-        vmf_kde_healpix so they're comparable on one color scale).
-    nsides : list of int, same length as densities (nside used for each).
-    miller_list : list of (h, k, l) tuples / arrays, same length as
-        densities -- used as each panel's title.
-    ncols : number of columns; default is ceil(sqrt(n_panels)).
-    panel_size : size in inches of each square panel.
-    suptitle : optional overall figure title.
-
-    See plot_pole_figure for other input parameters
+    densities : list of ndarray
+        Outputs of vmf_kde, one per direction, normalised the same way so they
+        share one colour scale.
+    nsides : list of int
+        nside of each density.
+    miller_list : list of array_like
+        Directions, used as panel titles.
+    ncols : int, optional
+        Number of columns. Default ceil(sqrt(n_panels)).
+    panel_size : float
+        Panel size (inches).
+    suptitle : str, optional
+        Figure title.
+    grid_n, levels, scale, **kwargs
+        See plot_pole_figure.
 
     Returns
     -------
-    fig, axes : the created figure and its axes array (flattened)
+    fig : matplotlib Figure
+    axes : ndarray of Axes
+        Flattened.
     """
     n = len(densities)
     assert len(nsides) == n == len(miller_list), \
@@ -320,7 +370,7 @@ def plot_pole_figures_grid(densities, nsides, miller_list, ncols=None,
         kwargs['vmin'] = vmin
     if 'vmax' not in kwargs:
         kwargs['vmax'] = vmax
-    level_bounds = np.linspace(vmin, vmax, levels + 1)
+    level_bounds = np.linspace(kwargs['vmin'], kwargs['vmax'], levels + 1)
 
     fig, axes = plt.subplots(nrows, ncols,
                               figsize=(panel_size * ncols, panel_size * nrows))
@@ -348,7 +398,8 @@ def plot_pole_figures_grid(densities, nsides, miller_list, ncols=None,
     return fig, axes
 
 def miller_to_str(miller_tuple):
-    return "{" + " ".join(str(int(m)) for m in miller_tuple) + "}"
+    """Format Miller indices of a direction as a string, e.g. (1, 1, 0) -> '<1 1 0>'."""
+    return "<" + " ".join(str(int(m)) for m in miller_tuple) + ">"
 
 
 # --------------------------------------------------------------------------

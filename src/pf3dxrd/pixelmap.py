@@ -1,12 +1,17 @@
-import os, sys, copy, h5py, tqdm
+"""
+Pixel map (Pixelmap): data of a scanning 3DXRD sample on a 2D pixel grid.
+
+Holds per-pixel data columns (phase, orientation, indexing metrics, strain,
+...), the phases, the grid and a grain dictionary, with methods to segment
+and refine grains, plot maps and save to / load from hdf5.
+"""
+
+import os, copy, h5py, tqdm, tempfile
 import numpy as np, pylab as pl
-import subprocess
 import inspect, re
 
 from matplotlib_scalebar.scalebar import ScaleBar
-from mpl_toolkits.axes_grid1.inset_locator import inset_axes
-import matplotlib.cm as cm, matplotlib.colors as mcolors
-from matplotlib.collections import LineCollection
+import matplotlib.colors as mcolors
 
 import scipy.ndimage as ndi
 import skimage.transform, skimage.morphology
@@ -16,15 +21,12 @@ import ImageD11.columnfile
 import ImageD11.grain
 import ImageD11.refinegrains
 import ImageD11.unitcell
+from ImageD11 import friedel_pairs
 import ImageD11.sinograms.tensor_map as tensor_map
-import xfab
 
-from orix import data, io, plot as opl, quaternion as oq, vector as ovec
-from pf3dxrd import utils, crystal_structure, local_indexing, peak_mapping, orientation, refine_ubi
+from orix import plot as opl, quaternion as oq, vector as ovec
+from pf3dxrd import crystal_structure, local_indexing, peak_mapping, orientation, refine_ubi
 
-"""
-plot scanning 3DXRD outputs on a 2D pixelmap. 
-"""
     
        
 # Pixelmap Class
@@ -32,7 +34,19 @@ plot scanning 3DXRD outputs on a 2D pixelmap.
 ###########################################################################
 
 class Pixelmap:
-    """ A class to store pixel information on a 2d grid """
+    """
+    Data of a sample on a 2D pixel grid.
+
+    Each data column is a flat array with one entry per pixel (pixel index
+    xyi = xi + 10000 * yi), optionally with trailing dimensions.
+
+    Parameters
+    ----------
+    xbins, ybins : array_like
+        Pixel coordinates along x and y.
+    h5name : str
+        hdf5 file of the pixel map; the dataset name is taken from it.
+    """
     
     ##########################
     def __init__(self, xbins, ybins, h5name=None):
@@ -51,26 +65,35 @@ class Pixelmap:
         self.grains = self.GRAINS_DICT()
         
         self.h5name = h5name
-        self.dsname = os.path.basename(h5name).split('_x')[0]
+        self.dsname = os.path.basename(h5name).split('_x')[0] if h5name else None
     
     def __str__(self):
         return f"Pixelmap:\n size: {self.grid.shape},\n phases: {self.phases.pnames},\n phase_ids: " +\
                f"{self.phases.pids},\n titles: {self.titles()}, \n grains: {len(self.grains.glist)}"
     
     def get(self,attr):
-        """ alias for __getattribute__"""
+        """Return a copy of attribute `attr`."""
         return self.__getattribute__(attr).copy()
 
     def get_phase_mask(self, phase):
-        """ method to mask map by selected phase """
+        """Bool mask of the pixels of phase `phase`."""
         if phase not in self.phases.pnames:
             raise ValueError('phase not in self.phases')
         return self.phase_ids == self.phases.get(phase).phase_id
 
     def as_grid(self, match_tensor_map=False):
         """
-        Reshape all flat (N, ...) ndarray attributes into grid form
-        Returns full copy of xadd_stressmap with reshaped arrays
+        Copy of the pixel map with all flat (N, ...) columns reshaped to the grid.
+
+        Parameters
+        ----------
+        match_tensor_map : bool
+            Flip both grid axes (old plot convention, kept for older notebooks).
+            The unflipped grid is already in TensorMap (Y, X) order.
+
+        Returns
+        -------
+        Pixelmap
         """
         grid_shape = self.grid.shape
         N = np.prod(grid_shape)
@@ -90,7 +113,7 @@ class Pixelmap:
         return target
 
     def flatten(self):
-        """ Reshape griddified pixelmap (nx,ny) into flat arrays. needed for plotting """
+        """Reshape grid-shaped (nx, ny, ...) columns back to flat arrays, in place. Needed for plotting."""
         def flatten_xy(a):
             return a.reshape(a.shape[0] * a.shape[1], *a.shape[2:])
         assert self.xi.shape == self.grid.shape, 'xmap has the wrong shape. are you sure it is in grid mode?'
@@ -102,18 +125,27 @@ class Pixelmap:
 
 
     def to_tensor_map(self):
-        """ export xmap data columns to ImageD11.sinograms.tensor_map"""
+        """
+        Export the pixel map to an ImageD11 TensorMap (with IPF maps).
+
+        Pixels with a NaN orientation get phase id -1.
+
+        Returns
+        -------
+        ImageD11.sinograms.tensor_map.TensorMap
+        """
         # export phases
         phase_dict = self.phases.as_dict()
         phase_dict_tmap = {cs.phase_id:cs.to_ImageD11_unitcell() for cs in phase_dict.values()}
 
         # get xmap as a grid
-        xmap_g = self.as_grid(match_tensor_map=True)
+        xmap_g = self.as_grid()   # (y, x) grid = TensorMap (Y, X) order, no flip (same orientation as plot)
         isnan = np.isnan(np.linalg.det(xmap_g.U))
         xmap_g.phase_ids[isnan] = -1
         
         tmap = tensor_map.TensorMap(maps={t:xmap_g.get(t)[np.newaxis,...] for t in xmap_g.titles()},
-                                    phases = phase_dict_tmap)
+                                    phases = phase_dict_tmap,
+                                    steps = [1., self.grid.pixel_size, self.grid.pixel_size])
         tmap.get_ipf_maps()
         del xmap_g
         return tmap
@@ -130,7 +162,14 @@ class Pixelmap:
     # subclasses
     ###########################################################################
     class GRID:
-        """subclass for grid properties: bins, shape, pixel size, pixel unit"""
+        """
+        Grid of the pixel map: bins, shape, pixel size and unit.
+
+        Parameters
+        ----------
+        xbins, ybins : array_like
+            Pixel coordinates along x and y.
+        """
         def __init__(self, xbins, ybins):
             self.xbins = xbins
             self.ybins = ybins
@@ -145,7 +184,7 @@ class Pixelmap:
             return f"grid: size: {self.shape}, pixel size: {self.pixel_size:.2f} {self.pixel_unit}"
    
         def scalebar(self):
-            """ scalebar for plotting maps"""
+            """matplotlib-scalebar ScaleBar for map plots."""
             scalebar =  ScaleBar(dx = self.pixel_size,
                                      units = self.pixel_unit,
                                      length_fraction=0.2,
@@ -158,7 +197,7 @@ class Pixelmap:
         
     
     class PHASES:
-        """ sub-class to store information on crystal structures."""
+        """Phases of the pixel map: one CS attribute per phase name, with pnames and pids lists sorted by phase id."""
         def __init__(self):
             self.notIndexed = crystal_structure.CS(name='notIndexed')
             self.pnames = ['notIndexed']
@@ -169,20 +208,25 @@ class Pixelmap:
         
         
         def get(self,attr):
+            """Return attribute `attr`."""
             return self.__getattribute__(attr)
 
         def as_dict(self):
+            """Phases as a dict {pname: CS}, without 'notIndexed'."""
             return {pname: self.get(pname) for pname in self.pnames if pname != 'notIndexed'}
             
             
             
         def add_phase(self, pname, cs):
-            """ add phase to pixelmap.phases. 
-            
+            """
+            Add a phase, replacing any phase with the same name.
+
             Parameters
             ----------
-            pname (str) : phase name
-            cs          : crystal_structure.CS object
+            pname : str
+                Phase name.
+            cs : crystal_structure.CS
+                Phase.
             """
             # if this phase name already exists, delete it
             if pname in self.pnames:
@@ -197,6 +241,7 @@ class Pixelmap:
             
             
         def delete_phase(self, pname):
+            """Remove phase `pname`."""
             cs = self.get(pname)
             pid = cs.get('phase_id')
             path = cs.get('cif_path')
@@ -207,7 +252,7 @@ class Pixelmap:
              
                    
         def sort_phase_lists(self):
-            """ sort pnames and pids by phase id """
+            """Sort pnames and pids by phase id."""
             sorted_pids = [l1 for (l1, l2) in sorted(zip(self.pids, self.pnames), key=lambda x: x[0])]
             sorted_pnames = [l2 for (l1, l2) in sorted(zip(self.pids, self.pnames), key=lambda x: x[0])]
             self.pids = sorted_pids
@@ -216,7 +261,7 @@ class Pixelmap:
             
             
     class GRAINS_DICT:
-        """ sub-class to store grains information. Wrapper containing a dictionnary of ImageD11.grain.grain objects """
+        """Grains of the pixel map: dict {grain id: ImageD11.grain.grain}, with gids and glist."""
         def __init__(self):
             self.dict = {}
             self.gids = list(self.dict.keys())
@@ -228,17 +273,21 @@ class Pixelmap:
         
         
         def get(self,prop, grain_ids):
-            """ Return a property for a grain. Shortcut for g.__getattribute__(prop)"""
+            """Property `prop` of grain `grain_ids`."""
             g = self.dict[grain_ids]
             return g.__getattribute__(prop)
         
             
         def get_all(self, prop, pname=None):
-            """ 
-            return selected grain property for all grains in grains_dict as an array.
-            
-            prop (str): property to select in grains , e.g. 'UBI'
-            pname : select specific phase. If None, all grains are selected. Default is None 
+            """
+            Property `prop` of all grains, as an array.
+
+            Parameters
+            ----------
+            prop : str
+                Grain attribute, e.g. 'ubi'.
+            pname : str, optional
+                Keep only grains of this phase. Default: all grains.
             """
             if pname is None:
                 glist = self.glist
@@ -248,37 +297,36 @@ class Pixelmap:
         
         
         def select_by_phase(self, pname):
-            """ return all grains corresponding to a given phase.
-            pname : phase name, must be in xmap.phases"""
+            """List of the grains of phase `pname`."""
             gsel = [g for g in self.glist if g.phase == pname]
             return gsel
         
         
         def add_prop(self, prop, grain_ids, val):
-            """ add new property to a grain.
-            prop : name for new property to add
-            val  : value of new property"""
+            """Set attribute `prop` to `val` on grain `grain_ids`."""
             g = self.dict[grain_ids]
             setattr(g, prop, val)
         
                      
         def plot_grains_prop(self, prop, s_factor=10, autoscale=False, percentile_cut=[5,95], out=False, **kwargs):
-            """ Make scatter plot of grains colored by selected scalar property, where (x,y) is grain centroid position
-            and s is grainsize. 
-            
-            Args:
-            ---------
-            prop (str)    : a scalar grain property (e.g. "grains size", "GOS", etc.). 
-                            If prop="strain" or prop="stress", all strain /stress components will be combined
-                            in a single plot.
-            
-            s_factor   : scaling factor to adjust spot size on the scatter plot. size = grainsize / s_factor
-            autoscale  : (bool) automatically adjust color scale to distribution for each strain / stress component.
-            Default is False
-            percentile_cut [low,up]: percentile thresholds to cut distribution and adjust colorbar limits (with autoscale)
-            out (bool) : return figure. Default is False
-            
-            **kwargs : additional keyword arguments for plotting
+            """
+            Scatter plot of grains at their centroid, coloured by a scalar property, size by grain size.
+
+            Parameters
+            ----------
+            prop : str
+                Scalar grain property (e.g. 'grainsize', 'GOS'). 'strain' or 'stress'
+                plots all components in one figure.
+            s_factor : float
+                Marker size = grainsize / s_factor.
+            autoscale : bool
+                Colour scale from the distribution of each component.
+            percentile_cut : list of float
+                [low, up] percentiles for autoscale.
+            out : bool
+                Return the figure.
+            **kwargs
+                Passed to matplotlib.
             """
             
             try:
@@ -318,7 +366,8 @@ class Pixelmap:
     
                     # plots
                     if autoscale:
-                        norm=pl.matplotlib.colors.CenteredNorm(vcenter=np.median(x), halfrange=up)
+                        med = np.median(x)
+                        norm=pl.matplotlib.colors.CenteredNorm(vcenter=med, halfrange=max(up - med, med - low))
                         sc = a.scatter(cen[:,0], cen[:,1], s = gs/s_factor, c = x, norm=norm, **kwargs)
                     else:
                         sc = a.scatter(cen[:,0], cen[:,1], s = gs/s_factor, c = x, **kwargs)
@@ -338,13 +387,22 @@ class Pixelmap:
             
             
         def hist_grains_prop(self, prop, percentile_cut=[2,98], nbins = 100, out=False, **kwargs):
-            """ plot histogram of selected grains property. 
-            Args:
-            --------
-            prop (str): scalar grain property (e.g "GOS", "grainsize").
-            percentile_cut [low,up]: percentile thresholds to trim distribution and adjust histogram width
-            nbins (int) : number of bins in histogram
-            out (bool): return figure """
+            """
+            Histogram of a scalar grain property.
+
+            Parameters
+            ----------
+            prop : str
+                Scalar grain property (e.g. 'GOS', 'grainsize').
+            percentile_cut : list of float
+                [low, up] percentiles to trim the distribution.
+            nbins : int
+                Number of bins.
+            out : bool
+                Return the figure.
+            **kwargs
+                Passed to matplotlib.
+            """
             
             assert np.all( [hasattr(g, prop) for g in self.glist] )
             x = self.get_all(prop) 
@@ -370,15 +428,18 @@ class Pixelmap:
     # methods
     ###########################################################################
     def add_data(self, data, datacolname):
-        """ add a data column to pixelmap.
-        preferentially use numpy array or ndarray of shape(nx*ny,n), but lists may work as well"""
+        """
+        Add (or replace) data column `datacolname`.
+
+        `data` should be an array of shape (nx*ny, ...); lists may work.
+        """
         assert len(data) == self.grid.nx * self.grid.ny
         setattr(self, datacolname, data)
         
         
         
     def rename_data(self, oldname, newname):
-        """ rename data column """
+        """Copy data column `oldname` to `newname` and remove `oldname`."""
         data = self.__getattribute__(oldname)
         setattr(self, newname, data)
         delattr(self, oldname)
@@ -386,30 +447,36 @@ class Pixelmap:
         
         
     def titles(self):
+        """Names of the data columns."""
         return [t for t in self.__dict__.keys() if t not in ['grid', 'phases', 'grains', 'h5name','dsname'] ]
         
     
     
     def copy(self):
-        """ returns a deep copy of the pixelmap """
+        """Deep copy of the pixel map."""
         pxmap_new = copy.deepcopy(self)
         return pxmap_new
 
 
     def update_pixels(self, datacolname, newvals, xyi_indx=None, selection_mask=None, debug=False):
         """
-        Update a subset of pixels in a data column without touching others.
-        2 modes:
-        - selection by xyi indices (useful when working with peakfile, e.g. for indexing)
-        - by boolean mask array
-        If no selection, full array is updated. 
+        Update some pixels of a data column, leaving the others unchanged.
 
-        Args:
-        ---------
-        datacolname (str): data column to update
-        newvals: array of new values. Must have same length as the pixel selection
-        xyi_indx (array, int): xyi index of pixels to update
-        selection_mask (array, bool): boolean array the same length as datacolumn.
+        Pixels are selected by xyi index or by a bool mask; with neither, the whole
+        column is replaced.
+
+        Parameters
+        ----------
+        datacolname : str
+            Data column.
+        newvals : array_like
+            New values, one per selected pixel.
+        xyi_indx : array of int, optional
+            xyi of the pixels to update.
+        selection_mask : array of bool, optional
+            Mask of the pixels to update, same length as the column.
+        debug : bool
+            Print details.
         """
 
         # ---- sanity checks ----
@@ -463,13 +530,18 @@ class Pixelmap:
     
             
     def update_grains_pxindx(self, mask=None, update_map=False):
-        """ update grains pixel masks (pxindx / xyi_indx in grain properties), according to criterions defined in mask.
-        Allows to remove bad pixels (large misorientation, low npks indexed, high drlv2, etc.) from grain masks. 
-        
-        Args:
-        --------
-        mask: bool array of same shape as data columns (grid.nx*grid.ny,) to filter bad pixels
-        update_map: if True, grain_ids in pixelmap will also be updated. Default is False
+        """
+        Remove pixels from grain masks (pxindx, xyi_indx) where `mask` is False.
+
+        Useful to drop bad pixels (high misorientation, few indexed peaks, high
+        drlv2, ...).
+
+        Parameters
+        ----------
+        mask : array of bool, shape (nx*ny,)
+            Pixels to keep.
+        update_map : bool
+            Also update the grain_ids column.
         """
         
         if mask is None:
@@ -488,11 +560,16 @@ class Pixelmap:
         
         
     def filter_by_phase(self, pname):
-        """ Returns a new map containing only the selected phase. Makes a deep copy of the pixelmap obj and reinitialize
-        all pixels not corresponding to the selected phase. Also update h5name in new pixelmap, to avoid overwriting the former file
-        
-        pname : phase name. must be in self.phases
-        Returns : xmap_p: new pixelmap with only the selected phase """
+        """
+        New pixel map with only phase `pname`.
+
+        Deep copy in which pixels of other phases are reset; h5name is changed so
+        the original file is not overwritten.
+
+        Returns
+        -------
+        Pixelmap
+        """
         
         # make a copy of pixelmap
         xmap_p = self.copy()
@@ -536,26 +613,23 @@ class Pixelmap:
     
     
     def add_grains_from_map(self, pname, Ucol='U', overwrite=False):
-        """ 
-        Use grain masks defined in grain_ids column to compute grains and add them to self.grains.
+        """
+        Create grains from the grain masks in grain_ids and add them to self.grains.
 
-        An initial guess of the average grain UBI is obtained by averaging the pixel values over the grain mask: 
-        UBI_grain = inv(U_mean.B_med), where:
-        B_med is  computed from the median unit cell (a,b,c,alpha,beta,gamma) of pixels over the grain mask
-        U_mean is averaged using orix.quaternion.mean() for all pixel orientations over the grain mask
+        The starting grain UBI is inv(U_mean B_med): U_mean is the orix mean of
+        the pixel orientations, B_med comes from the median pixel unit cell. Refine
+        it afterwards with map_pks_to_grains and refine_grain_ubis, which need the
+        peakfile used for indexing.
 
-        This is just an initial guess, which needs to be refined using self.refine_grain_ubis. 
-        This refinement stage needs the peakfile used for indexing,and can only be done after peaks to grains mapping has been completed. 
-        See: "self.map_pks_to_grains" "self.refine_grain_ubis"
-
-        Args:
+        Parameters
         ----------
-        pname: str, name of phase to select. must be in self.phases
-        Ucol : str, orientation column to use
-        overwrite: re-initialize grains dict. Default is False
-
-        To refine grain lattice vector matrices (UBI), you need the peakfile used for indexing: first map peaks to grains ("self.map_pks_to_grains") and 
-        then use all assigned peaks to fit the new unit cell matrix ("self.refine_grain_ubis") """
+        pname : str
+            Phase name.
+        Ucol : str
+            Orientation column.
+        overwrite : bool
+            Reset the grain dictionary first.
+        """
         
         assert 'UBI' in self.__dict__.keys()
               
@@ -636,6 +710,7 @@ class Pixelmap:
                 g.GOS = np.median(misOrientation)  # grain orientation spread
             except Exception as e:
                 print(f'grain_ids:{i}:error computing misorientations')
+                self.grain_ids[gm] = -1  # reset grain_ids in xmap
                 continue
                 
             # grain centroid
@@ -653,15 +728,20 @@ class Pixelmap:
         
         
     def map_pks_to_grains(self, pname, cf, overwrite=False):
-        """ peaks to grains mapping. Map peaks from peakfile (cf) to grains in pixelmap for all grains in self.grains.glist. 
-        updates cf.grain_ids column in peakfile and grain.pksindx for each grain in self.grain.glist        
-        
-        Args:
-        ---------
-        pname : phase name to select
-        cf    : peakfile which has been used for indexing. 
-        overwrite : if True, reset 'grain_ids' column in cf. default if False
-        See also: peak_mapping.map_grains_to_cf
+        """
+        Map peaks to the grains of phase `pname`.
+
+        Updates the grain_ids column of cf and grain.pksindx for each grain (see
+        peak_mapping.map_grains_to_cf).
+
+        Parameters
+        ----------
+        pname : str
+            Phase name.
+        cf : ImageD11.columnfile.columnfile
+            Peakfile used for indexing.
+        overwrite : bool
+            Reset the grain_ids column of cf first.
         """
         glist = self.grains.select_by_phase(pname)        
         print('peaks to grains mapping...')
@@ -671,22 +751,31 @@ class Pixelmap:
     
     
     def refine_grain_ubis(self, pname, cf, hkl_tol=0.3, ncpu=1, chunksize=10, useInts=False):  
-        """  
-        Run refine_ubi.refine_grain for each grain from a given phase in self.grains.glist
-        Updates UBI, U and indexing metrics in grains attributes
-        plot indexing metrics
-        
-        Args:
-        ---------
-        pname : phase name to select
-        cf    : peakfile used for indexing
-        hkl_tol : tolerance to pass to score_and_refine; use large value to account for grain orientation spread
-        useInts : bool (default: False); computes intensity correlation if True
-        ncpu, chunksize: parallelization options. number of workers / chunk size passed to each process
-        
-        Output: 
-        ---------
-        prop of peaks retained, angle deviation (deg) between old and new grain orientation
+        """
+        Refine the UBI of each grain of phase `pname` with its peaks.
+
+        Updates UBI, U and indexing metrics as grain attributes and plots the
+        metrics (see refine_ubi.refine_grains_ubis).
+
+        Parameters
+        ----------
+        pname : str
+            Phase name.
+        cf : ImageD11.columnfile.columnfile
+            Peakfile used for indexing, sorted by xyi.
+        hkl_tol : float
+            hkl tolerance; use a large value for grains with orientation spread.
+        ncpu : int
+            Number of worker processes.
+        chunksize : int
+            Grains per task.
+        useInts : bool
+            Compute the intensity correlation.
+
+        Returns
+        -------
+        stats : dict
+            Statistics of the refinement metrics.
         """
         glist = self.grains.select_by_phase(pname)
         cs = self.phases.get(pname)
@@ -709,7 +798,7 @@ class Pixelmap:
         # plot refinement stats
         # refined grains list to a results dict compatible with compute_refinement_stats.
         attrs = ['ubi', 'nindx', 'drlv2', 'completeness', 'I_indexed', 'I_corr']
-        results = {getattr(g, 'id', i):
+        results = {g.gid:
                    [getattr(g, a, np.nan) for a in attrs]
                    for i, g in enumerate(refined_glist)
                   }
@@ -722,18 +811,31 @@ class Pixelmap:
     def refine_px_ubis(self, pname, cf, UBI_col='UBI', hkl_tol=0.1, useInts=False,
                        kernel_size=1, ncpu = 1, chunksize=50):
         """
-        Run the refinement part of indexing over all pixels of the selected phase.
-        Updates UBI, U and indexing metrics in pixelmap. 
+        Refine the pixel UBIs of phase `pname` and update the pixel map.
 
-        Args:
-        --------
-        pname    : str, phase name. must be in self.phases
-        cf       : ImageD11 columnfile. must be sorted by xyi indices
-        UBI_col  : str, UBI column name
-        hkl_tol  : float; hkl tolerance for refinement
-        useInts  : bool (default: False); computes intensity correlation if True
-        kernel_size : kernel size for peak selection arround the central pixel. odd integer >=1.
-        ncpu, chunksize:  parallelization options. number of workers / chunk size passed to each process
+        Parameters
+        ----------
+        pname : str
+            Phase name.
+        cf : ImageD11.columnfile.columnfile
+            Peakfile sorted by xyi.
+        UBI_col : str
+            UBI column.
+        hkl_tol : float
+            hkl tolerance.
+        useInts : bool
+            Compute the intensity correlation.
+        kernel_size : int
+            Odd kernel size for peak selection around each pixel.
+        ncpu : int
+            Number of worker processes.
+        chunksize : int
+            Pixels per task.
+
+        Returns
+        -------
+        stats : dict
+        fig : matplotlib Figure
         """
         # pixel selection
         cs = self.phases.get(pname)
@@ -744,8 +846,8 @@ class Pixelmap:
         UBIs = self.get(UBI_col)[sel]
 
         # run refinement
-        res = refine_ubi.refine_px_ubis(cf, pxlist, UBIs, ncpu, chunksize, hkl_tol,
-                                        cs, useInts, mergeHKL, kernel_size)
+        res = refine_ubi.refine_px_ubis(cf, pxlist, UBIs, ncpu=ncpu, chunksize=chunksize, hkl_tol=hkl_tol,
+                                        cs=cs, useInts=useInts, kernel_size=kernel_size)
 
         local_indexing.update_xmap(self, pxlist, res, pname, drlv2_max = 1, overwrite = False)        
         stats, fig = refine_ubi.compute_refinement_stats(res)
@@ -754,15 +856,27 @@ class Pixelmap:
     
     def calcGrains(self, pname, Ucol='U', threshold_deg=10, min_grain_size=3, update_grain_ids = True):
         """
-        segment grains based on a misorientation threshold and add grain labels and grain boundaries to xmap. 
-        See pf3dxrd.orientation.segment_grains for details
+        Segment grains of phase `pname` with a misorientation threshold.
 
-        Adds/update the following columns to pixelmap:
-        - grain_ids: update column with new grain labels. Does not modify non-selected phases.
-        If grain_ids is non empty, adds new grain labels on top of pre-existing ones: e.g. unique grain_ids = -1,0,...n, -> new labels start at n+1
-        - gb_mask_<pname> : grain boundary mask for the selected phase
-        - gb_angle_<pname> : grain bundary misorientation for the selected phase (in degree)
-        - update_grain_ids  : bool, update grain_ids column in xmap if True. Otherwise, just computes grain boundaries
+        See orientation.segment_grains. Adds or updates the columns:
+
+        - grain_ids : new labels, added after the existing ones (other phases are
+          not changed). Only if update_grain_ids.
+        - gb_mask_<pname> : grain boundary mask.
+        - gb_angle_<pname> : grain boundary misorientation (deg).
+
+        Parameters
+        ----------
+        pname : str
+            Phase name.
+        Ucol : str
+            Orientation column.
+        threshold_deg : float
+            Misorientation threshold (deg).
+        min_grain_size : int
+            Minimum grain size (pixels).
+        update_grain_ids : bool
+            Update grain_ids; otherwise only compute grain boundaries.
         """
         phase_mask = self.get_phase_mask(pname)
 
@@ -788,7 +902,11 @@ class Pixelmap:
 
 
     def calcKAM(self, pname, Ucol='U', kernel_size=3, threshold_deg=1, mode='mean', use_numba_acceleration=True):
-        """ compute local misorientation (kernel-averaged misorientation) and add results to xmap """
+        """
+        Kernel average misorientation of phase `pname`, added as column KAM_<pname>.
+
+        Parameters are those of orientation.local_misorientation.
+        """
         assert pname in self.phases.pnames, 'phase name not recognized'
         phase_mask = self.get_phase_mask(pname)
         
@@ -799,7 +917,12 @@ class Pixelmap:
 
 
     def calcGROD(self, pname=None, pixel_orientation="U", reference_frame="sample", axis_coordinates="cartesian", degrees=True):
-        """ Computes grain reference orientation deviation (GROD) for all grains in self.grains. See orientation.compute_grod for details"""
+        """
+        Grain reference orientation deviation for the grains in self.grains.
+
+        Adds columns GROD_angle and GROD_axis_xyz or GROD_axis_polar. Parameters
+        are those of orientation.compute_GROD.
+        """
         if not self.grains.glist:
             print('no grains in xmap.grains. use calcGrain and add_grains_from_map to create a grain list')
             return
@@ -815,23 +938,21 @@ class Pixelmap:
         
     
     def map_grain_prop(self, prop, pname=None, debug=0):
-        """ map a grain property (U, UBI, unitcell, grainsize, etc.) taken from grains in grains.dict to the 2D grid.
-        For a grain property p, this function creates a new data column 'p_g' in pixelmap and assign the mean grain value
-        of the selected property to each pixel of the grain mask on the 2D grid.
-        
-        FOR GRAIN MISORIENTATION: see compute_GROD
-        
-        FOR STRAIN/STRESS: To quickly map all six strain / stress components, simply type 'stress" or 'strain'
-        as a prop and the function will look for all tensor components and return a single output as a ndarray.
-        
-        
-        Args:
-        ------
-        prop : grain property to map. Must be in grains attributes 
-        pname : phase name to select
-        
-        New attribute added to pixelmap:
-        prop_g : grain property mapped onto the 2D grains masks
+        """
+        Map a grain property on the grid, as new column '<prop>_g'.
+
+        Each pixel of a grain mask gets the grain value. 'strain' or 'stress' maps
+        all tensor components in one array. For grain misorientation, see
+        calcGROD.
+
+        Parameters
+        ----------
+        prop : str
+            Grain attribute (U, UBI, unitcell, grainsize, ...).
+        pname : str, optional
+            Phase name.
+        debug : int
+            Print details.
         """
         
         # Initialize new array
@@ -857,11 +978,7 @@ class Pixelmap:
                 init_val = 0
             
             # dtype: float (default) or int 
-            try:
-                isinstance(self.grains.get_all(prop)[0], 'int')
-                dtype = 'int'
-            except:
-                dtype = 'float'
+            dtype = int if np.issubdtype(np.asarray(self.grains.get_all(prop)).dtype, np.integer) else float
             
             newarray = np.full(array_shape, init_val, dtype = dtype)
             
@@ -889,29 +1006,50 @@ class Pixelmap:
              autoscale=False, hist_tails_cut = [2,98], smooth=False, mf_size=1,
              show_gb=False, gb_res_fact = 1, gb_color='k', bad_px_color='grey',
              save=False, hide_cbar=False, out=False, ax=None, figsize=None, **kwargs):
-        """ Plot colormap of data in column datacolname using pcolormesh
-        
-        Args:
-        --------
-        prop             : str or lambda func. property to plot. Either data column in pixelmap (str), or function of one or multiple columns (labda func)
-                         e.g. prop = 'Npks'  (str) ; prop = lambda xmap: xmap.Npks (func)
-        alpha_scale      : optional – defines alpha layer transparency. str or lambda func refering to pixelmap columns. must be a scalar property from 0 to 1. default: None (no transparency)
-        dim (int)        : for ndarray of shape (nx*ny,M), M>1, dimension M of the data array to plot
-        phase (str)      : select phase to plot. If none, use the full map. required to show grain boundaries
-        label (str)      : property label. default is prop (str)
-        save (bool)      : save plot (default is False)
-        hide_cbar (bool) : hide colorbar from plot (delault is False)
-        smooth (bool)    : apply median filter for smoothing
-        mf_size (int)    : median filter kernel size. default is 1 
-        show_gb (bool)   : overlap grain boundaries. default is False. 
-        gb_res_fact / gb_color: controls grain boundaries aspect. see self.add_grain_boundaries
-        out (bool)       : return figure as output (default is False)
-        autoscale (bool) : automatically adjust color scale to distribution (default is False)
-        hist_tails_cut   : percentile thresholds ([low,up]) to cut distribution (for autoscale). Default is [2,98]
-        kwargs (dict)    : keyword arguments passed to matplotlib
-        ax (matplotlib Axes) : draw into this existing axes instead of creating a new figure.
-                            Used internally by plot_all_maps() to combine several pixelmaps.
-                            When provided, `save` is ignored (save the combined figure instead).
+        """
+        Colour map of a data column (pcolormesh).
+
+        Parameters
+        ----------
+        prop : str or callable
+            Data column, or function of the pixel map, e.g. 'Npks' or
+            lambda xmap: xmap.Npks.
+        alpha_scale : str or callable, optional
+            Transparency layer, scalar between 0 and 1.
+        bad_px_mask : array of bool, optional
+            Pixels shown in bad_px_color.
+        phase : str, optional
+            Show only this phase. Needed for grain boundaries.
+        label : str, optional
+            Colour bar label. Default: prop.
+        dim : int
+            Component to plot for (nx*ny, M) columns.
+        autoscale : bool
+            Colour scale from the distribution.
+        hist_tails_cut : list of float
+            [low, up] percentiles for autoscale.
+        smooth : bool
+            Median filter.
+        mf_size : int
+            Median filter size.
+        show_gb : bool
+            Overlay grain boundaries.
+        gb_res_fact, gb_color :
+            See add_grain_boundaries.
+        bad_px_color : str
+            Colour of bad pixels.
+        save : bool
+            Save the figure (ignored if ax is given).
+        hide_cbar : bool
+            Hide the colour bar.
+        out : bool
+            Return (fig, ax, mappable).
+        ax : matplotlib Axes, optional
+            Draw into these axes (used by plot_all_maps).
+        figsize : tuple, optional
+            Figure size.
+        **kwargs
+            Passed to matplotlib.
         """
         # xmap grid
         nx, ny = self.grid.nx, self.grid.ny
@@ -930,7 +1068,11 @@ class Pixelmap:
         # phase selection + bad px mask
         if phase is not None:
             pm = self.get_phase_mask(phase)
-            default_val = data[self.phase_ids==-1][0]
+            unassigned = data[self.phase_ids == -1]
+            if len(unassigned):
+                default_val = unassigned[0]
+            else:
+                default_val = np.nan if np.issubdtype(data.dtype, np.floating) else -1
             data[~pm] = default_val
 
         # reshape
@@ -947,7 +1089,7 @@ class Pixelmap:
         if callable(alpha_scale):
             alpha2D = alpha_scale(self).reshape(nx,ny)
         elif alpha_scale is not None:
-            alpha2D = self.get(alpha_scale).reshape(nx,nx)
+            alpha2D = self.get(alpha_scale).reshape(nx,ny)
 
         # define mask for bad px
         if bad_px_mask is not None:
@@ -969,10 +1111,10 @@ class Pixelmap:
             ax.set_axis_off()
 
         # scaling cmap
-        if autoscale:
-            m = np.all([data != 0, data != -1, data != float('inf')], axis=0)
+        m = np.all([data != 0, data != -1, np.isfinite(data)], axis=0) if autoscale else None
+        if autoscale and m.any():
             low, up = np.percentile(data[m], hist_tails_cut)
-        else:
+        else:   # no autoscale, or no valid data (e.g. all NaN)
             low, up = kwargs.get('vmin'), kwargs.get('vmax')
 
         plot_kwargs = {k: v for k, v in kwargs.items() if k not in ('vmin', 'vmax')} # exclude vmin/vmax to avoid TypeError
@@ -981,14 +1123,14 @@ class Pixelmap:
         if alpha_scale is not None:
             rgba, cmap, norm = data_to_rgba(data2D, alpha=alpha2D, vmin=low, vmax=up, **plot_kwargs)
             clean_kwargs = {k: v for k, v in plot_kwargs.items() if k not in ('cmap', 'norm')}
-            im = ax.pcolormesh(xb, yb, np.rot90(rgba,2), rasterized=True, **clean_kwargs)
+            im = ax.pcolormesh(xb, yb, rgba, rasterized=True, **clean_kwargs)
             mappable = pl.cm.ScalarMappable(norm=norm, cmap=cmap)
         else:
-            im = ax.pcolormesh(xb, yb, np.rot90(data2D,2), vmin=low, vmax=up, rasterized=True, **plot_kwargs)  # rot 19=80° to match Tensormap orientation 
+            im = ax.pcolormesh(xb, yb, data2D, vmin=low, vmax=up, rasterized=True, **plot_kwargs)  # x right, y up: same orientation as TensorMap.plot
             mappable = im
         # add bad px mask
         if bad_px_mask is not None:
-            ax.pcolormesh(xb, yb, np.rot90(bad2D,2), rasterized=True, cmap=mcolors.ListedColormap(['none',bad_px_color]))
+            ax.pcolormesh(xb, yb, bad2D, rasterized=True, cmap=mcolors.ListedColormap(['none',bad_px_color]))
         # add grain boundaries
         if show_gb:
             assert phase is not None, "you need to select a phase to show grain boundaries"
@@ -1026,24 +1168,37 @@ class Pixelmap:
             
     def plot_strain_stress(self, datacolname, phase=None, autoscale=True, hist_tails_cut = [2,98], show_gb=False,
                           gb_res_fact=1, gb_color='k', save=False, hide_cbar=False, smooth=False, mf_size=1, out=False, **kwargs):
-        """ plot all components of strain / stress tensor in a single figure. The strain/stress column must be in voigt-like format ((6,1) shape)
-        
-        Args: 
-        ---------
-        datacolname (str) : name of data array. data in self.datacolname must be a Nx6 array with strain / stress components
-                            in the following order: e11,e22,e33,e23,e13,e12
-        phase (str)     : Add a mask to select only selected phase. If None, keep the full map. Required for show_gb 
-        autoscale (bool): automatically adjust color scale to distribution for each strain / stress component (default is True)
-        percentile_cut  : percentile thresholds ([low,up]) to cut distribution (for autoscale). Default is [,98]
-        save (bool)     : save plot (default is False)
-        hide_cbar (bool): hide colorbar from plot (delault is False)
-        smooth (bool)   : apply median filter for smoothing plot
-        mf_size (int)   : median filter kernel size. default is 1 
-        show_gb (bool)   : overlap grain boundaries. default is False. 
-        gb_res_fact / gb_color: controls grain boundaries aspect. see self.add_grain_boundaries
-        hist_tails_cut  : percentile thresholds ([low,up]) to cut distribution (for autoscale). Default is [2,98]
-        out (bool)      : return figure as output (default is False)
-        kwargs (dict)   : keyword arguments passed to matplotlib""" 
+        """
+        Plot the six strain or stress components in one figure.
+
+        Parameters
+        ----------
+        datacolname : str
+            Column of shape (N, 6), components in the order e11, e22, e33, e23,
+            e13, e12.
+        phase : str, optional
+            Show only this phase. Needed for grain boundaries.
+        autoscale : bool
+            Colour scale from the distribution of each component.
+        hist_tails_cut : list of float
+            [low, up] percentiles for autoscale.
+        show_gb : bool
+            Overlay grain boundaries.
+        gb_res_fact, gb_color :
+            See add_grain_boundaries.
+        save : bool
+            Save the figure.
+        hide_cbar : bool
+            Hide the colour bars.
+        smooth : bool
+            Median filter.
+        mf_size : int
+            Median filter size.
+        out : bool
+            Return the figure.
+        **kwargs
+            Passed to matplotlib.
+        """
         
         nx, ny = self.grid.nx, self.grid.ny 
         xb, yb = self.grid.xbins, self.grid.ybins
@@ -1076,12 +1231,14 @@ class Pixelmap:
             x = data_array[:,i].reshape(nx,ny)
             if smooth:
                 x = ndi.median_filter(x, size=mf_size)
-            x_u = np.unique(data_array[data_array != float('inf')])  # select unique values to get distribution across grains  
-    
+            xc = data_array[:, i]
+            x_u = np.unique(xc[np.isfinite(xc)])  # select unique values of this component to get distribution across grains
+
             # plots
             if autoscale:
                 low, up = np.percentile(x_u, (hist_tails_cut[0],hist_tails_cut[1]))
-                norm=pl.matplotlib.colors.CenteredNorm(vcenter=np.median(x_u), halfrange=up)
+                med = np.median(x_u)
+                norm=pl.matplotlib.colors.CenteredNorm(vcenter=med, halfrange=max(up - med, med - low))
                 im = a.pcolormesh(xb, yb, x, norm=norm, rasterized=True, **kwargs)
             else:
                 im = a.pcolormesh(xb, yb, x, rasterized=True, **kwargs)
@@ -1109,17 +1266,25 @@ class Pixelmap:
         
     ## To remove: replace with function to compute distribution + summary statistics for a selected property of the map    
     def hist_strain_stress(self, datacolname, percentile_cut=[2,98], nbins=100, save=False, out=False, **kwargs):
-        """ plot histogram for all components of strain / stress tensor (voigt notation)
-        
-        Args: 
-        --------
-        datacolname (str)    : name of data array. data in self.datacolname must be a Nx6 array with strain / stress components
-                         in the following order: e11, e22, e33, e23, e13, e12
-        percentile_cut : percentile thresholds ([low,up]) to cut distribution and adjust histogram width Default is [2,98]
-        save (bool)    : save plot (default is False)
-        nbins (int)    : number of bins in the histogram. Default is 100
-        out (bool)     : return figure as output (default is False)
-        kwargs (dict)  : keyword arguments """ 
+        """
+        Histograms of the six strain or stress components (Voigt notation).
+
+        Parameters
+        ----------
+        datacolname : str
+            Column of shape (N, 6), components in the order e11, e22, e33, e23,
+            e13, e12.
+        percentile_cut : list of float
+            [low, up] percentiles to trim the distributions.
+        nbins : int
+            Number of bins.
+        save : bool
+            Save the figure.
+        out : bool
+            Return the figure.
+        **kwargs
+            Passed to matplotlib.
+        """
         
         data_array = self.get(datacolname)
         # figures layout
@@ -1159,8 +1324,29 @@ class Pixelmap:
             
 
     def get_ipf_orientations(self, phase, datacolname='U', ipf_directions = [(0,0,1)], ellipsoid=False, smooth = False, smooth_kernel_size = 3, smooth_threshold = 90):
-        """get IPF maps in selected sample directions, entered as a list of (x,y,z) tuples. Returns dictionnary of rgb maps for each direction.
-        If ipf_direction is set to 'xyz' (str), returns ipf colors in orthogonal xyz sample basis."""
+        """
+        IPF colour maps of phase `phase` for sample directions.
+
+        Parameters
+        ----------
+        phase : str
+            Phase name.
+        datacolname : str
+            Orientation column.
+        ipf_directions : list of tuple or 'xyz'
+            Sample directions (x, y, z); 'xyz' for the three axes.
+        ellipsoid : bool
+            Use orthorhombic (mmm) symmetry, e.g. for strain / stress eigenvectors.
+        smooth : bool
+            Smooth orientations first (orientation.local_orientation_smooth_orix).
+        smooth_kernel_size, smooth_threshold :
+            Smoothing kernel size and threshold (deg).
+
+        Returns
+        -------
+        dict
+            {direction: rgb map}.
+        """
 
         assert phase in self.phases.pnames, 'phase name not recognized'
         
@@ -1188,7 +1374,8 @@ class Pixelmap:
                                                                      global_mask = m_selec.reshape(nx,ny), local_mask=None,
                                                                      threshold_deg=smooth_threshold)
             Umats = Umats_smooth.reshape(nx*ny,3,3)
-        ori = uc.get_orix_orien_fast(Umats)
+        m_selec &= np.isfinite(Umats).all(axis=(1, 2))   # not indexed: U = NaN
+        ori = uc.get_orix_orien_fast(Umats[m_selec])
        
         # get rgb map from ipf orientations
         if ipf_directions == 'xyz':
@@ -1201,8 +1388,8 @@ class Pixelmap:
             rgb_maps = {tuple(axis): np.asarray(axis) for axis in ipf_directions}
 
         for key, axis in rgb_maps.items():
-            rgb = uc.get_ipf_colour_from_orix_orien(ori, axis=axis)
-            rgb[~m_selec, :] = 0  # set non-selected pixels to black
+            rgb = np.zeros((len(m_selec), 3))   # non-selected pixels in black
+            rgb[m_selec] = uc.get_ipf_colour_from_orix_orien(ori, axis=axis)
             rgb_maps[key] = rgb
 
         return rgb_maps
@@ -1212,27 +1399,40 @@ class Pixelmap:
                              smooth=False, smooth_kernel_size = 3, smooth_threshold = 10,
                              show_gb=False, gb_res_fact=1, gb_color='w', save=False, hide_cbar=False, out=False, **kwargs):
         
-        """ Plot IPF orientation color maps 
-        
-        Args:
-        --------
-        phase (str)    : name of the phase to plot. must be in self.phases
-        datacolname (str)    : name of orientation data array. Default is 'U'. Must be a ndarray with shape (N,3)
-        ipf_directions (array) : direction for the ipf colorkey in the laboratory reference frame.
-                         must be a 3x1 vector [x,y,z]. Default: z-vector [0,0,1]
-        alpha_scale    : optional – defines alpha layer transparency. str or lambda func refering to pixelmap columns.
-                        must be a scalar property from 0 to 1. default: None (no transparency)
-        smooth (bool)  : apply orientation smoothing before computing rgb colors
-        smooth_kernel_size, smooth_threshold : see orientation.local_orientation_smooth_orix
-        ellipsoid (bool) : set symmetry to one of a triaxial ellipsoid (orthorombic, mmm).
-                           For ipf color map of strain-stress eigvecs orientation
-        show_color_key (bool): plot ipf color key is separate figure. default is True
-        show_gb (bool)   : overlap grain boundaries. default is False. 
-        gb_res_fact / gb_color: controls grain boundaries aspect. see self.add_grain_boundaries
-        save (bool)    : save plot (default is False)
-        hide_cbar (bool) : hide colorbar from plot (delault is False)
-        out (bool)     : return fig output (default is False)
-        kwargs (dict)  : keyword arguments passed to matplotlib"""
+        """
+        Plot IPF orientation colour maps of phase `phase`.
+
+        Parameters
+        ----------
+        phase : str
+            Phase name.
+        datacolname : str
+            Orientation column.
+        alpha_scale : str or callable, optional
+            Transparency layer, scalar between 0 and 1.
+        ipf_directions : list of tuple or 'xyz'
+            Sample directions of the IPF colour key. Default z.
+        ellipsoid : bool
+            Use orthorhombic (mmm) symmetry, e.g. for strain / stress eigenvectors.
+        show_color_key : bool
+            Plot the colour key in a separate figure.
+        smooth : bool
+            Smooth orientations first.
+        smooth_kernel_size, smooth_threshold :
+            See orientation.local_orientation_smooth_orix.
+        show_gb : bool
+            Overlay grain boundaries.
+        gb_res_fact, gb_color :
+            See add_grain_boundaries.
+        save : bool
+            Save the figure.
+        hide_cbar : bool
+            Not used.
+        out : bool
+            Return the figure.
+        **kwargs
+            Passed to matplotlib.
+        """
         
         #map grid
         nx, ny = self.grid.nx, self.grid.ny
@@ -1242,10 +1442,10 @@ class Pixelmap:
         cs =  self.phases.get(phase)
         if ellipsoid:
             sym = oq.symmetry.D2h
-            ipf_key = opl.IPFColorKeyTSL(sym, direction=ovec.Vector3d.zvector)
+            ipf_key = opl.IPFColorKeyTSL(sym, direction=ovec.Vector3d.zvector())
         else:
             sym = cs.orix_phase.point_group.laue
-            cs.get_ipfkey(direction = ovec.Vector3d.zvector)
+            cs.get_ipfkey(direction = ovec.Vector3d.zvector())
             ipf_key = cs.ipfkey
         # get rgb maps
         rgb_maps = self.get_ipf_orientations(phase, datacolname, ipf_directions, ellipsoid, smooth, smooth_kernel_size, smooth_threshold)
@@ -1281,7 +1481,7 @@ class Pixelmap:
             rgba = np.column_stack((rgb,alpha))
             rgba[..., 3] = np.clip(alpha, 0, 1)
 
-            im = ax.pcolormesh(xb, yb, np.rot90(rgba.reshape(nx,ny,4),2),
+            im = ax.pcolormesh(xb, yb, rgba.reshape(nx,ny,4),
                                edgecolors='none',rasterized=True,
                                **kwargs)
             ax.set_aspect("equal")
@@ -1312,9 +1512,9 @@ class Pixelmap:
             return fig
 
     def saveplot(self, fig, title):
-        """ save xmap plot to default location within the dataset directory """
+        """Save a figure as svg in XMAP_PLOTS next to the pixel map file."""
         savedir = os.path.join(os.path.dirname(self.h5name), 'XMAP_PLOTS')    # sub-folder to save plots: create it if does not exist
-        subprocess.run(f'mkdir -p {savedir}'.split(' '), check=True)         
+        os.makedirs(savedir, exist_ok=True)
         
         fname = os.path.basename(self.h5name).replace('.h5', f'_{title}.svg')
         fig.savefig('/'.join([savedir,fname]), format='svg', dpi=250)
@@ -1324,15 +1524,20 @@ class Pixelmap:
         
     def add_grain_boundaries(self, pname, ax=None, resolution_factor=1, gb_color='k', **kwargs):
         """
-        add grain boundary overlay for selected phase on existing plot
-        
-        Args:
-        -------
-        pname  : phase name
-        ax     : figure axis on which grain boundaries shall be added
-        resolution_factor (int) : increases the grid size for the grain boundary mask -> thinner grain boundaries
-        gb_color : grain boundary color (default = black)
-        **kwargs : other options to pass for plotting. 
+        Overlay the grain boundaries of phase `pname` on an existing plot.
+
+        Parameters
+        ----------
+        pname : str
+            Phase name.
+        ax : matplotlib Axes
+            Axes to draw on.
+        resolution_factor : int
+            Upsampling of the boundary mask (thinner boundaries).
+        gb_color : str
+            Boundary colour.
+        **kwargs
+            Passed to matplotlib.
         """
         #  create new figure if no axis is entered
         if ax is None:
@@ -1357,8 +1562,10 @@ class Pixelmap:
         gb2D_skel = skimage.morphology.skeletonize(gb2D_resized)
         
         # define resized grid for the resized grain boundary mask
-        xgb = np.linspace(xb.min()+1, xb.max(),gb2D_skel.shape[0])
-        ygb = np.linspace(yb.min()+1, yb.max(),gb2D_skel.shape[1])
+        # sub-pixel centres spanning the same area as the map pixels (centred on xb, yb). 2D arrays are (y, x)
+        dx, dy = (xb[1] - xb[0]) / resolution_factor, (yb[1] - yb[0]) / resolution_factor
+        xgb = np.linspace(xb.min() - (resolution_factor-1)*dx/2, xb.max() + (resolution_factor-1)*dx/2, gb2D_skel.shape[1])
+        ygb = np.linspace(yb.min() - (resolution_factor-1)*dy/2, yb.max() + (resolution_factor-1)*dy/2, gb2D_skel.shape[0])
         
         # colormap for grain boundaries
         kwargs['vmin'] = 0.1
@@ -1366,18 +1573,24 @@ class Pixelmap:
             cmap = mcolors.ListedColormap([gb_color])
             cmap.set_under('none')
             kwargs['cmap'] = cmap
-        ax.pcolormesh(xgb, ygb, np.rot90(gb2D_skel,2), rasterized=True, **kwargs)
+        ax.pcolormesh(xgb, ygb, gb2D_skel, rasterized=True, **kwargs)
             
             
     def save_to_hdf5(self, h5name=None, save_mode='minimal',  save_mode_grains_dict = 'minimal', debug=0):
-        """ 
-        save pixelmap to hdf5 format
-        
-        Args:
-        --------
-        h5name : hdf5 file name. If None, name in self.h5name will be used. default is None
-        save_mode : minimal / full. If minimal, drops all columns computed from grains and columns related to strain and stress
-        save_mode_grains_dict: minimal / full. If minimal, drop hkl and etasigns properties (if present), which take a lot of space
+        """
+        Save the pixel map to hdf5.
+
+        Parameters
+        ----------
+        h5name : str, optional
+            Output file. Default: self.h5name.
+        save_mode : {'minimal', 'full'}
+            'minimal' skips columns computed from grains and strain / stress
+            columns.
+        save_mode_grains_dict : {'minimal', 'full'}
+            'minimal' skips the hkl and etasigns grain attributes (large).
+        debug : int
+            Print details.
         """
         # save path
         if h5name is None:
@@ -1422,7 +1635,7 @@ class Pixelmap:
             if save_mode_grains_dict == 'minimal':
                 skip =  ['hkl', 'etasigns']
             else:
-                skip = None
+                skip = []
             save_grains_dict(self.grains.dict, h5name, skip = skip)
 
             # 4 - Save other data
@@ -1444,9 +1657,7 @@ class Pixelmap:
 
 #############################
 def get_lambda_expression(func):
-    """
-    help function to extract the expression from a lambda function as a string, removing the object reference prefix (e.g., 'xmap.').
-    """
+    """Body of a lambda as a string, without the object prefix (e.g. 'xmap.'). None if not found."""
     if callable(func):
         # Get the source code of the lambda function
         source = inspect.getsource(func).strip()
@@ -1462,7 +1673,7 @@ def get_lambda_expression(func):
 
 
 def data_to_rgba(data, alpha=None, vmin=None, vmax=None, **kwargs):
-    """Map 2D data to RGBA using cmap/norm from kwargs (falls back to vmin/vmax)."""
+    """Map 2D data to RGBA with the cmap / norm in kwargs (or vmin, vmax). Returns (rgba, cmap, norm)."""
     cmap = pl.get_cmap(kwargs.get("cmap", "viridis"))
     norm = kwargs.get("norm") or mcolors.Normalize(vmin=vmin, vmax=vmax)
     rgba = cmap(norm(np.asarray(data)))
@@ -1471,7 +1682,7 @@ def data_to_rgba(data, alpha=None, vmin=None, vmax=None, **kwargs):
     return rgba, cmap, norm
 
 def fixhandedness(ubi):
-    """ fix left-handed axis system when adding averaged grain ubi from map """
+    """Return a right-handed UBI: the last row is negated if the determinant is negative."""
     try:
         np.linalg.det(ubi)
         if np.linalg.det(ubi) < 0:
@@ -1485,11 +1696,11 @@ def fixhandedness(ubi):
 # Save / load functions
 ##########################    
 def load_from_hdf5(h5name, debug=0):
-    """ load pixelmap from hdf5 file"""
+    """Load a pixel map (grid, phases, data columns, grains) from an hdf5 file."""
     with h5py.File(h5name, 'r') as f:
         # Load grid information 
         xbins  = f['grid/xbins'][()]
-        ybins  = f['grid/xbins'][()]
+        ybins  = f['grid/ybins'][()]
         pxsize = f['grid'].attrs['pixel_size']
         pxunit = f['grid'].attrs['pixel_unit']
 
@@ -1544,9 +1755,11 @@ def load_from_hdf5(h5name, debug=0):
             cs = crystal_structure.CS(pname,pid,cpath)
         except Exception as e:
             print(f'cif path for phase {pname} invalid. Loading from saved file')
-            crystal_structure.list_to_cif(cfile, 'tmp')
-            cs = crystal_structure.CS(pname,pid,'tmp')
-            os.remove('tmp')
+            with tempfile.TemporaryDirectory() as tmpdir:   # private copy of the saved cif file
+                tmpcif = os.path.join(tmpdir, f'{pname}.cif')
+                crystal_structure.list_to_cif(cfile, tmpcif)
+                cs = crystal_structure.CS(pname,pid,tmpcif)
+            cs.cif_path = cpath   # keep the original path; the cif text is in cs.cif_file
     
         if cs is not None:
             pixelmap.phases.add_phase(pname, cs)
@@ -1558,10 +1771,6 @@ def load_from_hdf5(h5name, debug=0):
     pixelmap.grains.dict = grainsdict
     pixelmap.grains.gids = list(grainsdict.keys())
     pixelmap.grains.glist = list(grainsdict.values())
-    
-    # remove tmp files possibly created when loading phases
-    if os.path.exists('tmp') and not os.path.isdir('tmp'):
-            os.remove('tmp')
 
     return pixelmap
 
@@ -1569,7 +1778,23 @@ def load_from_hdf5(h5name, debug=0):
 
 
 def save_grains_dict(grainsdict, h5name, skip = None, debug=0):
-    """ save grain dictionnary to hdf5."""
+    """
+    Save a grain dictionary to the 'grains' group of an hdf5 file.
+
+    Array attributes are saved as datasets, scalars and strings as hdf5
+    attributes.
+
+    Parameters
+    ----------
+    grainsdict : dict
+        {grain id: ImageD11.grain.grain}.
+    h5name : str
+        hdf5 file (opened in append mode; an existing 'grains' group is replaced).
+    skip : list of str
+        Grain attributes not saved.
+    debug : int
+        Print details.
+    """
     
     with h5py.File( h5name, 'a') as hout:
         # Delete the existing 'grains' group if it already exists
@@ -1619,6 +1844,7 @@ def save_grains_dict(grainsdict, h5name, skip = None, debug=0):
 
 
 def load_grains_dict(h5name):
+    """Load a grain dictionary {grain id: ImageD11.grain.grain} from an hdf5 file."""
     grainsdict = {}
     with h5py.File(h5name,'r') as f:
         if 'grains' in list(f.keys()):
@@ -1656,7 +1882,23 @@ def load_grains_dict(h5name):
     
     
 def create_from_dataset(ds, h5name = None, pixel_unit=None):
-    """ create new pixelmap and initialize the grid from dataset information. pixel unit in µm by default"""
+    """
+    New pixel map with the grid of a dataset.
+
+    Parameters
+    ----------
+    ds : ImageD11.sinograms.dataset.DataSet
+        Dataset (gives ybinedges and ystep).
+    h5name : str, optional
+        Pixel map file. Default: <dsname>_xmap.h5 in the working directory.
+    pixel_unit : str, optional
+        Pixel unit, with pixel size ds.ystep. Default: um, pixel size
+        ystep x friedel_pairs.guess_dty_unit_from_ds(ds) (x 1000 for diffty).
+
+    Returns
+    -------
+    Pixelmap
+    """
     
     # bins
     xb = yb = np.arange(len(ds.ybinedges))
@@ -1671,12 +1913,10 @@ def create_from_dataset(ds, h5name = None, pixel_unit=None):
         xmap.grid.pixel_size = ds.ystep
         xmap.grid.pixel_unit = pixel_unit
     
-    elif ds.dtymotor == 'diffty':
-        xmap.grid.pixel_size = ds.ystep * 1000
-        xmap.grid.pixel_unit = 'µm'
     else:
-        xmap.grid.pixel_size = ds.ystep
-        xmap.grid.pixel_unit = 'µm'
+        # dty unit in micron from the dty motor name (ImageD11 table: dty -> 1, diffty -> 1000)
+        xmap.grid.pixel_size = ds.ystep * friedel_pairs.guess_dty_unit_from_ds(ds)
+        xmap.grid.pixel_unit = 'um'
 
     return xmap
         

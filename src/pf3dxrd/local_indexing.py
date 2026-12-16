@@ -1,24 +1,26 @@
-""" 
-local indexing script for the friedel pairs pipeline. allows intensity scoring to better match twin domains
+"""
+Local (pixel-by-pixel) indexing for the Friedel pair pipeline.
+
+For each pixel of a phase, candidate UBIs are found with ImageD11.indexing
+from the g-vectors of the pixel (or of a kernel around it), scored and
+refined; the best one is kept. Intensity scoring helps to separate twin
+domains. Runs locally in parallel, or as a SLURM job (command line, with
+-usecluster True).
 """
 # general modules
-import os, sys, time, glob, argparse, subprocess
+import os, sys, argparse, subprocess
 
 os.environ["OMP_NUM_THREADS"] = "1"
 os.environ["OPENBLAS_NUM_THREADS"] = "1"
 os.environ["MKL_NUM_THREADS"] = "1"
 
-import h5py
 from tqdm import tqdm
-import matplotlib.pyplot as pl
 import numpy as np
 import multiprocessing
-from multiprocessing import Pool
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import contextmanager
 import datetime
 import json
-import pprint
 
 # ImageD11
 import ImageD11.sinograms.dataset
@@ -27,18 +29,15 @@ import ImageD11.parameters
 import ImageD11.indexing
 import ImageD11.grain
 import ImageD11.sym_u
-from  ImageD11 import friedel_pairs
 
-from pf3dxrd import utils, pixelmap, crystal_structure, peak_mapping, refine_ubi
+from pf3dxrd import utils, pixelmap, peak_mapping, refine_ubi
 
-import orix.vector as ovec, orix.quaternion as oq
-from orix.crystal_map import Phase
 
 from interruptingcow import timeout
-import subprocess
 
 @contextmanager
 def suppress_stdout():
+    """Context manager that discards stdout."""
     saved_stdout = sys.stdout
     sys.stdout = open(os.devnull, 'w')
     try:
@@ -49,11 +48,15 @@ def suppress_stdout():
 @contextmanager
 def log_to_file(logfile_path):
     """
-    Redirect all stdout/stderr output to both console and a logfile:
+    Context manager that copies stdout and stderr to a log file.
+
+    Example::
+
         with log_to_file("run.log"):
             main()
     """
     class Tee(object):
+        """Write to several streams at once."""
         def __init__(self, *streams):
             self.streams = streams
         def write(self, data):
@@ -82,8 +85,16 @@ def log_to_file(logfile_path):
 # =============================================================================
 class Options:
     """
-    Stores all parameters for local indexing.
-    Designed for easy serialization and Jupyter tuning.
+    Local indexing parameters, saved to and loaded from JSON.
+
+    Notes
+    -----
+    Indexing: hkltol1, hkltol2 (hkl tolerance for indexing and refinement),
+    useIntensity, minpks, maxpks, frac_strong, minpks_prop, nrings, max_mult,
+    ds_tol, cosine_tol, px_kernel_size, symmetry, symmetrize_ubi, drlv2_max.
+    Parallel run: chunksize, ncpu. SLURM: slurm_partition, slurm_mem_G,
+    slurm_time, slurm_cpus. sym, unitcell, flipmats and ncpu are set at run
+    time and not saved (flipmats is saved if set).
     """
  
     # attributes that are non-serialisable and/or recomputed on load
@@ -106,6 +117,7 @@ class Options:
         self.chunksize      = 20        # chunk size for ProcessPoolExecutor
         self.symmetry       = 'cubic'   # symmetry: must be one of ['cubic', 'hexagonal', 'trigonal', 'rhombohedralP', 'trigonalP', 'tetragonal', 'orthorhombic', 'monoclinic_c', 'monoclinic_a', 'monoclinic_b', 'triclinic']
         self.symmetrize_ubi = True      # If True, return the symmetry-reduced ubi for the given symmetry.
+        self.drlv2_max      = 0.1       # max drlv2: pixels above are reset to default values in update_xmap (main)
  
         # ---- Derived or system-dependent parameters ----
         self.unitcell = None
@@ -121,7 +133,7 @@ class Options:
 
 
     def to_dict(self):
-        """Convert current options to a plain dict."""
+        """Options as a JSON-serialisable dict."""
         d = {}
         for k, v in self.__dict__.items():
             if k in self._SKIP:
@@ -137,8 +149,8 @@ class Options:
             d['flipmats'] = [np.asarray(m).tolist() for m in self.flipmats]
         return d
 
-    def save(self, path="indexing_pars.json"):
-        """Save current options to a JSON file."""
+    def save(self, path="indexing_options.json"):
+        """Save the options to a JSON file."""
         with open(path, "w") as f:
             json.dump(self.to_dict(), f, indent=4)
         print("[SAVED] Options saved to {}".format(path))
@@ -185,6 +197,15 @@ class Options:
         return "\n".join(attrs)
  
     def setsymmetry(self, symmetry=None):
+        """
+        Set the crystal symmetry and update `self.sym` (ImageD11.sym_u group).
+
+        Parameters
+        ----------
+        symmetry : str, optional
+            One of the ImageD11.sym_u lattice names ('cubic', 'hexagonal', ...).
+            Default: self.symmetry.
+        """
         if symmetry is None:
             symmetry = self.symmetry
         else:
@@ -247,21 +268,28 @@ def _code_path():
 def prepare_bash_script(pksfile, xmapfile, dsfile, parfile, pname,
                          indexing_options_file, opts):
     """
-    Write a slurm batch script to the slurm/ subfolder next to the dataset.
- 
+    Write the SLURM batch script in the slurm folder next to the dataset.
+
     Parameters
     ----------
-    pksfile               : str — path to peakfile
-    xmapfile              : str — path to pixelmap file
-    dsfile                : str — path to dataset file
-    parfile               : str — path to parameters file
-    pname                 : str — phase name to index
-    indexing_options_file : str | None — path to indexing options JSON
-    opts                  : Options
- 
+    pksfile : str
+        Peakfile.
+    xmapfile : str
+        Pixel map file.
+    dsfile : str
+        Dataset file.
+    parfile : str
+        Parameter file.
+    pname : str
+        Phase to index.
+    indexing_options_file : str or None
+        Options JSON file.
+    opts : Options
+        Gives the SLURM settings.
+
     Returns
     -------
-    script_path : str — path to the written .sh file
+    script_path : str
     """
     sdir        = _slurm_dir(dsfile)
     dsname      = _dsname(dsfile)
@@ -340,8 +368,10 @@ def prepare_bash_script(pksfile, xmapfile, dsfile, parfile, pname,
 def submit_to_slurm(pksfile, xmapfile, dsfile, parfile, pname,
                      indexing_options_file, opts):
     """
-    Prepare the batch script and submit it with sbatch.
- 
+    Write the batch script and submit it with sbatch.
+
+    Parameters are those of prepare_bash_script.
+
     Returns
     -------
     job_id : str
@@ -379,16 +409,35 @@ def submit_to_slurm(pksfile, xmapfile, dsfile, parfile, pname,
 ######################################################################
  
 def load_data(dsfile, pname, parfile=None, pksfile=None, xmapfile=None):
-    # dataset paths
+    """
+    Load pixel map, peaks of one phase and phase structure for indexing.
+
+    Parameters
+    ----------
+    dsfile : str
+        Dataset file.
+    pname : str
+        Phase to index, must be in the pixel map phases.
+    parfile, pksfile, xmapfile : str, optional
+        Parameter, peak and pixel map files. Default: ds.parfile,
+        ds.col2dfile (<dsname>_peaks_2d.h5, phase_ids added in fp2)
+        and <dsname>_xmap.h5 in the dataset folder.
+
+    Returns
+    -------
+    xmap : pixelmap.Pixelmap
+    cf : ImageD11.columnfile.columnfile
+        Peaks of the phase, with geometry updated and pixel labels.
+    cs : crystal_structure.CS
+    """
     ds = ImageD11.sinograms.dataset.load(dsfile)
 
     # guess other paths if not provided
-    #dependent_paths = [parfile, pksfile, xmapfile]
-    #if any(p is None for p in dependent_paths):
-    #    par_g, pks_g, xmap_g = _guess_paths(dsfile)
-    #    if parfile is None: parfile  = par_g
-    #    if pksfile is None: pksfile  = pks_g
-    #    if xmapfile is None: xmapfile = xmap_g
+    if any(p is None for p in [parfile, pksfile, xmapfile]):
+        par_g, pks_g, xmap_g = _guess_paths(dsfile)
+        if parfile is None: parfile  = par_g
+        if pksfile is None: pksfile  = pks_g
+        if xmapfile is None: xmapfile = xmap_g
 
     # load pixelmap
     xmap = pixelmap.load_from_hdf5(xmapfile)
@@ -399,9 +448,7 @@ def load_data(dsfile, pname, parfile=None, pksfile=None, xmapfile=None):
     pid = cs.phase_id
  
     # load cf  + keep only peaks from the phase we want to index
-    cf = ImageD11.columnfile.columnfile(pksfile)
-    cf.parameters.loadparameters(parfile)
-    friedel_pairs.update_geometry_fpairs(cf, ds)
+    cf = utils.load_peaks(ds, pksfile, parfile)   # geometry from the Friedel pairs, y0 and dty unit from ds
     cf.filter(cf.phase_ids == pid)
     utils.get_colf_size(cf)
  
@@ -411,13 +458,10 @@ def load_data(dsfile, pname, parfile=None, pksfile=None, xmapfile=None):
     return xmap, cf, cs
 
 def _guess_paths(dsfile):
-    """
-    filepath helper for xmapfile, parfile, pksfile. reads from dataset if not provided
-    """
+    """Default parfile, peakfile and pixel map file for a dataset file. Raises FileNotFoundError if one is missing."""
     ds = ImageD11.sinograms.dataset.load(dsfile)
     parfile  = ds.parfile
-    pksfile = os.path.join(_basedir(dsfile),
-                            _dsname(dsfile)+'_peaks_2d_paired.h5')
+    pksfile = ds.col2dfile   # <dsname>_peaks_2d.h5, phase_ids added in fp2
     xmapfile = os.path.join(_basedir(dsfile),
                             _dsname(dsfile)+'_xmap.h5')
 
@@ -430,7 +474,7 @@ def _guess_paths(dsfile):
 
 
 def _update_paths():
-    """ update dependent paths with guesses from dsfile if not provided"""
+    """Parse the command line and fill missing parfile, pksfile and xmapfile from the dataset."""
     args = parser.parse_args()
     
     dependent_paths = [args.parfile, args.pksfile, args.xmapfile]
@@ -458,9 +502,9 @@ _shared_cs       = None
  
 def _init_worker():
     """
-    Called once in each forked worker.
-    Picks up to_index / cs from the module-level globals, which are
-    inherited at zero copy cost via fork/copy-on-write.
+    Initialise a forked worker: one OpenMP thread, and the g-vectors and phase.
+
+    They are inherited from module globals by fork, without copy.
     """
     global to_index, cs
     # Force 1 thread per worker
@@ -470,26 +514,30 @@ def _init_worker():
  
  
 def _chunk_wrapper(chunk):
-    """Generic chunk wrapper: applies the worker function to a list of args."""
+    """Run pixel_ubi_fit on a list of arguments."""
     return [pixel_ubi_fit(args) for args in chunk]
  
  
 def run_indexing_parallel(argslist, gv_to_index, OPTS, parfile, cs):
     """
-    Runs the local indexing in parallel.
- 
+    Run local indexing in parallel worker processes.
+
     Parameters
     ----------
-    argslist    : list of (pixel, OPTS) tuples
-    gv_to_index : columnfile of g-vectors to index (gx, gy, gz, xyi, norm_intensity)
-    OPTS        : Options
-    parfile     : str — path to parameters file
-    cs          : crystal structure object
- 
+    argslist : list of tuple
+        (pixel xyi, Options) for each pixel.
+    gv_to_index : ImageD11.columnfile.columnfile
+        g-vectors to index (gx, gy, gz, xyi, norm_intensity), sorted by xyi.
+    OPTS : Options
+    parfile : str
+        Parameter file.
+    cs : crystal_structure.CS
+        Phase.
+
     Returns
     -------
     dict
-        {pixel: (best_ubi, N_indexed, drlv2_average, completeness, I_indexed, I_correl)}
+        {pixel: (ubi, nindx, drlv2, completeness, I_indexed, I_correl)}.
     """
     global _shared_to_index, _shared_cs
  
@@ -557,13 +605,13 @@ def run_indexing_parallel(argslist, gv_to_index, OPTS, parfile, cs):
 @contextmanager
 def indexing_context(parfile, to_index_obj, cs_obj):
     """
-    Context manager to setup to_index and clean afterwards. 
-    Mean to be used for testing pixel_ubi_fit for a list of pixels
-    Usage
-    -----
-    with indexing_context(parfile, cf, cs):
-        result1 = pixel_ubi_fit((px1, OPTS))
-        result2 = pixel_ubi_fit((px2, OPTS))
+    Context manager to run pixel_ubi_fit outside run_indexing_parallel (tests).
+
+    Example::
+
+        with indexing_context(parfile, cf, cs):
+            result1 = pixel_ubi_fit((px1, OPTS))
+            result2 = pixel_ubi_fit((px2, OPTS))
     """
     global to_index, cs
     cs = cs_obj
@@ -593,18 +641,26 @@ def indexing_context(parfile, to_index_obj, cs_obj):
 #  CORE FUNCTION
 ###################################################################### 
 def pixel_ubi_fit(args, loginfo=False):
-    """ 
-    fit ubi pixel-by-pixel. a list of possible UBI matrices matching with g-vectors over the selected pixel is found runing
-    ImageD11.indexing. Then, each ubi is scored and the best-matching one is retained.
-    
-    outputs:
-    px : pixel position (xyi index)
-    best_ubi: fitted ubi matrix refined
-    nindx: number of peaks indexed
-    drlv2: mean g-vector residuals
-    compl: indexing completeness, defined as I_indexed / I_total
-    I_indexed: total indexed intensity
-    Iscore: Intensity correlation: Pearson corr coeff I_measured vs I_predicted
+    """
+    Index one pixel.
+
+    Candidate UBIs are found with ImageD11.indexing on the strongest g-vectors
+    of the pixel (or of its kernel), scored and refined with all its g-vectors
+    (refine_ubi.score_and_refine); the best is kept.
+
+    Parameters
+    ----------
+    args : tuple
+        (pixel xyi, Options).
+    loginfo : bool
+        Print details.
+
+    Returns
+    -------
+    tuple
+        (px, ubi, nindx, drlv2, completeness, I_indexed, I_correl): completeness
+        is I_indexed / I_total, I_correl the Pearson correlation of measured and
+        predicted intensities. nan if no UBI is found.
     """
     px, OPTS = args
  
@@ -679,8 +735,8 @@ def pixel_ubi_fit(args, loginfo=False):
         return default_output
     
     # loop through rings and try to match ubis
-    for j, r1 in enumerate(rings[::-1]):
-        for r2 in rings[j:-1]:
+    for j, r1 in enumerate(rings):    # all pairs of distinct rings: (a,b), (a,c), (b,c)
+        for r2 in rings[j+1:]:
             ind.ring_1 = r1
             ind.ring_2 = r2
             ind.find()
@@ -802,14 +858,22 @@ def pixel_ubi_fit(args, loginfo=False):
 # --- helpers --
 def _strong_peaks(intensities, frac=0.9, min_peaks=3, max_peaks=None):
     """
-    Select the strongest peaks until cumulative intensity reaches a given fraction of the total.
+    Mask of the strongest peaks, up to a fraction of the total intensity.
 
-    Args
-    ----
-    intensities : array (N,) — peak intensities (e.g. cf.sum_intensity[s])
-    frac        : float — target cumulative intensity fraction (e.g. 0.9 for 90%)
-    min_peaks   : int   — minimum number of peaks to keep, regardless of frac
-    max_peaks   : int or None — optional cap on number of peaks retained
+    Parameters
+    ----------
+    intensities : ndarray, shape (N,)
+        Peak intensities.
+    frac : float
+        Target cumulative intensity fraction.
+    min_peaks : int
+        Minimum number of peaks kept.
+    max_peaks : int, optional
+        Maximum number of peaks kept.
+
+    Returns
+    -------
+    mask : ndarray of bool
     """
     n = len(intensities)
     order = np.argsort(intensities)[::-1]          # indices, brightest first
@@ -834,24 +898,38 @@ def _strong_peaks(intensities, frac=0.9, min_peaks=3, max_peaks=None):
 ######################################################################
  
 def get_grain_props(UBI):
+    """U and unit cell of a UBI (NaN if ImageD11.grain fails, e.g. degenerate UBI)."""
     try:
         g = ImageD11.grain.grain(UBI)
         return g.U, g.unitcell
-    except Exception as e:   
-        return np.zeros((3,3)), np.zeros(6)
+    except Exception:
+        return np.full((3,3), np.nan), np.full(6, np.nan)
  
  
 def update_xmap(xmap, xyi_selec, results, pname, drlv2_max = 0.1, overwrite = True, loginfo=False):
-    """ write indexing outputs in xmap. updates only pixels corresponding to the indexed phase. Also reset pixels to "notindexed" if no
-    orientation has been found or if indexing scores are too bad (nindx < nindx_min, drlv2 > drlv2_max
-    
-    Args:
-    xmap    : pixelmap in which results will be written
-    results : output from fitting process
-    pname   : name of the phase being indexed
-    drlv2_max : max threshold for drlv2. If a UBI is identified on a pixel with drlv2 > drlv2_mx, the pixel will be kept unindexed. Avoids dodgy UBIs
-    overwrite : if True, reset all pixels that have already been indexed for the selected phase pname before writing new data.
-                Useful to set this option to False when doing multiple tests on small subsets of the map.
+    """
+    Write indexing results to the pixel map, for the pixels of the indexed phase.
+
+    Columns nindx, drlv2, indx_completeness, intensity, Icorrel, U, UBI and
+    unitcell are added if missing. Pixels with no UBI (nindx <= 0) or with
+    drlv2 > drlv2_max are reset to the default values.
+
+    Parameters
+    ----------
+    xmap : pixelmap.Pixelmap
+    xyi_selec : ndarray
+        xyi of the indexed pixels.
+    results : dict
+        Output of run_indexing_parallel.
+    pname : str
+        Indexed phase.
+    drlv2_max : float
+        Maximum drlv2 of a kept UBI.
+    overwrite : bool
+        Reset all pixels of the phase first. False is useful for tests on small
+        subsets.
+    loginfo : bool
+        Print details.
     """
     
     cs = xmap.phases.get(pname)
@@ -886,7 +964,7 @@ def update_xmap(xmap, xyi_selec, results, pname, drlv2_max = 0.1, overwrite = Tr
     #####################################################################
     print('extracting results...')
     UBI    =  np.array([results[px][0] for px in xyi_selec])
-    nindx  =  np.array([results[px][1] for px in xyi_selec])
+    nindx  =  np.nan_to_num(np.array([results[px][1] for px in xyi_selec], dtype=float), nan=-1).astype(np.int32)  # failed pixels: nan -> -1
     drlv2  =  np.array([results[px][2] for px in xyi_selec])
     compl  =  np.array([results[px][3] for px in xyi_selec])
     Iindx  =  np.array([results[px][4] for px in xyi_selec]) 
@@ -927,6 +1005,7 @@ def update_xmap(xmap, xyi_selec, results, pname, drlv2_max = 0.1, overwrite = Tr
     
 
 def main():
+    """Run local indexing of one phase from the command line arguments and save the pixel map and plots."""
     args = parser.parse_args()
     args = _update_paths()
     
@@ -946,7 +1025,7 @@ def main():
     else:
         OPTS = Options()  # use default if no option file found
     OPTS.setsymmetry()
-    OPTS.unitcell = ImageD11.unitcell.unitcell(cs.cell, cs.lattice_type)
+    OPTS.unitcell = cs.to_ImageD11_unitcell()   # space group number, as in the fp3 notebook
     print('\n---------------------------------')
     print('PARAMETERS FOR INDEXING:')
     print(OPTS)
@@ -975,7 +1054,7 @@ def main():
     fig.savefig(fname)
  
     # --- Update maps and finalize
-    update_xmap(xmap, xyi_selec, results, args.pname, drlv2_max=0.1, overwrite=True)
+    update_xmap(xmap, xyi_selec, results, args.pname, drlv2_max=OPTS.drlv2_max, overwrite=True)
  
     print('\n=============================')
     print('Make plots and save')

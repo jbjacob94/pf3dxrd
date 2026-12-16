@@ -21,6 +21,7 @@ env/
 # Sandbox: local experiments, not tracked, except notebooks kept on purpose
 sandbox/*
 !sandbox/fp4b_Grain_mapping_DBSCAN.ipynb
+!sandbox/registration.py
 
 # Logs and temporary files (including SLURM job output)
 *.log
