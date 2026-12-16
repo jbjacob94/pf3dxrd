@@ -820,8 +820,8 @@ def split_xy_chunks(cf,ds, nx, ny, doplot=True):
         pl.pcolormesh(ds.ybinedges, ds.ybinedges,fpr.T, cmap='Greys_r')
         pl.hlines(y = ybins[1:-1], xmin = min(xbins), xmax = max(xbins), colors='red', alpha=.8)
         pl.vlines(x = xbins[1:-1], ymin = min(ybins), ymax = max(ybins), colors='red', alpha=.8)
-        pl.xlabel('x mm')
-        pl.ylabel('y mm')
+        pl.xlabel('x (dty units)')
+        pl.ylabel('y (dty units)')
     return chunks
 
     
@@ -915,7 +915,7 @@ def iradon_recon(cf, obins, ybins, mask=None, doplot=True, weight_by_intensity=T
 
 
 
-def friedel_recon(cf, xbins, ybins, doplot=True, mask=None, weight_by_intensity=True, norm=False, **kwargs):
+def friedel_recon(cf, xbins, ybins, doplot=True, mask=None, weight_by_intensity=True, norm=False, unit='dty units', **kwargs):
     """
     Image of the sample from Friedel pair positions: 2D histogram of (sx, sy).
 
@@ -933,6 +933,8 @@ def friedel_recon(cf, xbins, ybins, doplot=True, mask=None, weight_by_intensity=
         Weight peaks by log(e + sum_intensity).
     norm : bool
         Normalise to max 1.
+    unit : str
+        Unit of sx, sy for the axis labels, e.g. ImageD11.friedel_pairs.dty_unit_name(dty_unit).
     **kwargs
         Passed to pcolormesh.
 
@@ -961,9 +963,10 @@ def friedel_recon(cf, xbins, ybins, doplot=True, mask=None, weight_by_intensity=
     if doplot is True:
         f = pl.figure(figsize=(5,5))
         ax = f.add_subplot(111)
-        ax.pcolormesh(xbins, ybins, r.T, **kwargs);   # x right, y up (as TensorMap.plot)
-        ax.set_ylabel('y mm')
-        ax.set_xlabel('x mm')
+        ax.pcolormesh(xbins, ybins, r.T, **kwargs);   # sx right, sy up (as Pixelmap.plot and TensorMap.plot)
+        ax.set_aspect(1)
+        ax.set_xlabel(f'sx ({unit})')
+        ax.set_ylabel(f'sy ({unit})')
         ax.set_title('Friedel pairs reconstruction')
         return f,r
     else:
