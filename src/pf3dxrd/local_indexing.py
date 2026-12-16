@@ -410,7 +410,6 @@ def submit_to_slurm(pksfile, xmapfile, dsfile, parfile, pname,
 ######################################################################
  
 def load_data(dsfile, pname, parfile=None, pksfile=None, xmapfile=None):
-    # dataset paths
     """
     Load pixel map, peaks of one phase and phase structure for indexing.
 
@@ -420,8 +419,9 @@ def load_data(dsfile, pname, parfile=None, pksfile=None, xmapfile=None):
         Dataset file.
     pname : str
         Phase to index, must be in the pixel map phases.
-    parfile, pksfile, xmapfile : str
-        Parameter, peak and pixel map files.
+    parfile, pksfile, xmapfile : str, optional
+        Parameter, peak and pixel map files. Default: ds.parfile,
+        <dsname>_peaks_2d_labeled.h5 and <dsname>_xmap.h5 in the dataset folder.
 
     Returns
     -------
@@ -433,12 +433,11 @@ def load_data(dsfile, pname, parfile=None, pksfile=None, xmapfile=None):
     ds = ImageD11.sinograms.dataset.load(dsfile)
 
     # guess other paths if not provided
-    #dependent_paths = [parfile, pksfile, xmapfile]
-    #if any(p is None for p in dependent_paths):
-    #    par_g, pks_g, xmap_g = _guess_paths(dsfile)
-    #    if parfile is None: parfile  = par_g
-    #    if pksfile is None: pksfile  = pks_g
-    #    if xmapfile is None: xmapfile = xmap_g
+    if any(p is None for p in [parfile, pksfile, xmapfile]):
+        par_g, pks_g, xmap_g = _guess_paths(dsfile)
+        if parfile is None: parfile  = par_g
+        if pksfile is None: pksfile  = pks_g
+        if xmapfile is None: xmapfile = xmap_g
 
     # load pixelmap
     xmap = pixelmap.load_from_hdf5(xmapfile)
@@ -466,7 +465,7 @@ def _guess_paths(dsfile):
     ds = ImageD11.sinograms.dataset.load(dsfile)
     parfile  = ds.parfile
     pksfile = os.path.join(_basedir(dsfile),
-                            _dsname(dsfile)+'_peaks_2d_paired.h5')
+                            _dsname(dsfile)+'_peaks_2d_labeled.h5')   # phase-labelled peaks (fp2)
     xmapfile = os.path.join(_basedir(dsfile),
                             _dsname(dsfile)+'_xmap.h5')
 
