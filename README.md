@@ -88,6 +88,8 @@ If you use pf3dxrd, please cite [Jacob et al. 2024](https://doi.org/10.1107/S160
 
 ## License
 
+pf3dxrd is released under the GNU General Public License, version 2 or (at your option) any later version, as ImageD11. See [LICENSE](LICENSE).
+
 ## Credits
 
 Jean-Baptiste Jacob (jbjacob94)
