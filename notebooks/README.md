@@ -34,7 +34,7 @@ y0, the dty of the rotation axis, and the detector parameters are fitted once in
 
 **Parameters cell.** In each notebook, the first code cell is tagged `parameters`. It holds every setting that changes from one dataset to the next: dataset file, tolerances, flags. Nothing below it is specific to a dataset. Results are written only with `save = True`.
 
-**ImageD11 version.** `IMAGED11_PATH` and `CHECKOUT_PATH` in the parameters cell select a git checkout of ImageD11, set up by the cell right after it, before any import. Keep this. The conda environments on the ESRF Jupyter and SLURM nodes ship an older ImageD11 than the one this pipeline needs: the jbjacob94/ImageD11 fork, with `friedel_pairs` and `match_fpairs_s3dxrd`. With `IMAGED11_PATH = None`, the ImageD11 installed in the environment is used.
+**ImageD11 version.** `IMAGED11_PATH` and `CHECKOUT_PATH` in the parameters cell select a git checkout of ImageD11, set up by the cell right after it, before any import. Keep this. The conda environments on the ESRF Jupyter and SLURM nodes ship an older ImageD11 than the one this pipeline needs: ImageD11 master, with `friedel_pairs` and `match_fpairs_s3dxrd`. With `IMAGED11_PATH = None`, the ImageD11 installed in the environment is used.
 
 **Batch processing.** fp1b and fp3b submit one SLURM job per dataset. That is the preferred route for pairing and indexing: each job gets more CPUs and memory, and the Jupyter session does not need to stay open. For the other steps, use `run_papermill.ipynb`, described below.
 
