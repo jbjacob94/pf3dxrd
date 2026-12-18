@@ -29,6 +29,36 @@ python -m pip install -e ".[notebooks]"
 
 Check the installed version with `pf3dxrd.__version__` or `pip show pf3dxrd`.
 
+### On the ESRF cluster (Jupyter / SLURM)
+
+The ESRF Jupyter-SLURM environment is served from a read-only CVMFS
+filesystem, so a plain `pip install git+https://github.com/jbjacob94/pf3dxrd.git`
+fails with `OSError: [Errno 30] Read-only file system`. The shared environment
+also pins many packages (numba, scipy, nabu, tomoscan, ...) to `numpy < 2.x`,
+while pf3dxrd needs `numpy >= 1.23.5`. The fix is to keep `numpy 1.26.4` in your
+`~/.local` (identical to the shared environment) and register a dedicated
+Jupyter kernel.
+
+The simplest way is the `setup_pf3dxrd_env.py` script in this repository:
+
+```
+# run once per user
+python setup_pf3dxrd_env.py                # S1: reuse the shared environment (fast)
+python setup_pf3dxrd_env.py --venv         # S2: fully isolated virtual environment
+```
+
+- S1 pins `numpy==1.26.4` in `~/.local`, installs pf3dxrd (editable) + ImageD11
+  from git, and registers a `pf3dxrd` Jupyter kernel. Select **pf3dxrd** in a
+  notebook's kernel menu, then `from pf3dxrd import ...` works.
+- S2 builds an isolated venv (`~/venvs/pf3dxrd`) and installs pf3dxrd + its
+  dependencies into it, then registers the same `pf3dxrd` kernel. More
+  self-contained, but downloads many packages.
+
+For development, keep pf3dxrd as a git checkout (`~/pf3dxrd`) so you can edit,
+commit and pull without re-running the setup: the kernel imports from
+`~/pf3dxrd/src` (editable, live). The default `python3` kernel is left
+untouched.
+
 ## Dependencies
 
 The Friedel pair code (`ImageD11.friedel_pairs`, `ImageD11.match_fpairs_s3dxrd`) is on the ImageD11 master branch, but not yet in a PyPI release (2.1.3), so pip installs ImageD11 from [GitHub](https://github.com/FABLE-3DXRD/ImageD11). The other dependencies (orix, Dans_Diffraction, diffpy.structure, healpy, numba, ...) are listed in `pyproject.toml` and installed automatically.
