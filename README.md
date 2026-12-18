@@ -72,7 +72,6 @@ from pf3dxrd import pixelmap, local_indexing
 - `pixelmap`: `Pixelmap`, data on a 2D pixel grid (orientation, strain, indexing metrics), with plots and export to TensorMap, ctf and hdf5
 - `orientation`: grain boundaries, misorientation, KAM, GROD
 - `grain_stress_fit`: strain and stress with `ImageD11.stress.EpsSigSolver`
-- `odf`: orientation distribution functions
 - `utils`: peakfile load / save with compact dtypes, Friedel pair reconstructions and other helpers
 
 Each function has a NumPy-style docstring. There is no separate API documentation yet.

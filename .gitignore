@@ -22,6 +22,7 @@ env/
 sandbox/*
 !sandbox/fp4b_Grain_mapping_DBSCAN.ipynb
 !sandbox/registration.py
+!sandbox/odf.py
 
 # Logs and temporary files (including SLURM job output)
 *.log

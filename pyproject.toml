@@ -28,7 +28,6 @@ dependencies = [
   "xfab",
   "diffpy.structure",
   "Dans_Diffraction",
-  "healpy",
   "interruptingcow",
 ]
 
