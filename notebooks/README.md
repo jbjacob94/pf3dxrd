@@ -32,9 +32,15 @@ y0, the dty of the rotation axis, and the detector parameters are fitted once in
 
 ## Running the notebooks
 
+**Kernel.** Before running, select the **pf3dxrd** kernel in the kernel menu (top-right). It uses the pf3dxrd and ImageD11 versions installed by `setup_pf3dxrd_env.py` (pf3dxrd from `~/pf3dxrd/src`, and the FABLE-master ImageD11 in `~/.local`). Each notebook carries this note in its first cell, and `%autoreload 2` picks up pf3dxrd edits live.
+
 **Parameters cell.** In each notebook, the first code cell is tagged `parameters`. It holds every setting that changes from one dataset to the next: dataset file, tolerances, flags. Nothing below it is specific to a dataset. Results are written only with `save = True`.
 
-**ImageD11 version.** `IMAGED11_PATH` and `CHECKOUT_PATH` in the parameters cell select a git checkout of ImageD11, set up by the cell right after it, before any import. Keep this. The conda environments on the ESRF Jupyter and SLURM nodes ship an older ImageD11 than the one this pipeline needs: ImageD11 master, with `friedel_pairs` and `match_fpairs_s3dxrd`. With `IMAGED11_PATH = None`, the ImageD11 installed in the environment is used.
+**ImageD11 version.** `IMAGED11_PATH` in the parameters cell (default `None`) picks which ImageD11 is used; the cell right after it sets it up before any import:
+- `IMAGED11_PATH = None` → the ImageD11 installed in the environment (the FABLE-master version installed by `setup_pf3dxrd_env.py`, with `friedel_pairs` and `match_fpairs_s3dxrd`). Used by the notebook and by the SLURM jobs it submits.
+- `IMAGED11_PATH = '/path/to/your/fork'` → a path to an ImageD11 checkout (e.g. your fork, or a specific FABLE-3DXRD checkout). It is loaded consistently (pf3dxrd and the notebook use the same copy) and passed to the SLURM jobs via `PYTHONPATH`.
+
+To switch ImageD11 versions, change `IMAGED11_PATH` and **restart the kernel** before running (Python caches the loaded ImageD11, so an in-session change is not enough).
 
 **Batch processing.** fp1b and fp3b submit one SLURM job per dataset. That is the preferred route for pairing and indexing: each job gets more CPUs and memory, and the Jupyter session does not need to stay open. For the other steps, use `run_papermill.ipynb`, described below.
 
