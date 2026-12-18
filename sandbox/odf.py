@@ -1,4 +1,7 @@
 """
+EXPERIMENTAL (sandbox, not part of the pf3dxrd package). Needs healpy
+(pip install healpy; healpy needs numpy >= 2 and astropy).
+
 Orientation / pole-figure density plotting for a list of orientations without polar artifacts.
 
 Core idea
