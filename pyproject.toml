@@ -9,7 +9,7 @@ description = "Processing scanning 3D X-ray diffraction data using Friedel pairs
 readme = "README.md"
 authors = [{ name = "Jean-Baptiste Jacob", email = "jean-baptiste.jacob@esrf.fr" }]
 requires-python = ">=3.9"
-license = "GPL-2.0-or-later"
+license = "GPL-3.0-only"
 license-files = ["LICENSE"]
 classifiers = ["Programming Language :: Python :: 3"]
 dependencies = [
