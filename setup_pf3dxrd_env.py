@@ -45,9 +45,11 @@ def pf3dxrd_dir():
 
 
 def user_site():
-    paths = site.getusersitepackages()
-    return Path(paths[0]) if paths else pfx_home() / ".local" / (
-        "lib" / "python%s" % "{}.{}".format(*sys.version_info[:2]) / "site-packages")
+    base = site.getusersitepackages()
+    if base:
+        return Path(base)
+    return Path.home() / ".local" / "lib" / (
+        f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages")
 
 
 def kernel_dir():
