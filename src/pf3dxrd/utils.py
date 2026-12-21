@@ -15,6 +15,7 @@ import fast_histogram
 import skimage.transform
 
 from ImageD11 import unitcell, blobcorrector, columnfile, refinegrains, friedel_pairs
+from ImageD11.sinograms import geometry, roi_iradon
 
 
 
@@ -258,113 +259,6 @@ def save_peaks(cf, ds, pksfile=None, save_mode='minimal', rows=None, exclude=Non
     print(f'{n} peaks {"appended" if append else "saved"} to {pksfile}')
     return pksfile
 
-
-
-# Distortion corrections 
-########################################################################################
-def correct_distorsion_eiger( cf, parfile,
-              dxfile="/data/id11/nanoscope/Eiger/spatial_20210415_JW/e2dx.edf",
-              dyfile="/data/id11/nanoscope/Eiger/spatial_20210415_JW/e2dy.edf"):
-    
-    """
-    Eiger detector distortion correction, then update the geometry.
-
-    Parameters
-    ----------
-    cf : ImageD11.columnfile.columnfile
-        Peakfile.
-    parfile : str
-        Parameter file.
-    dxfile, dyfile : str
-        Distortion files. Defaults are for the Eiger on the ID11 nanofocus
-        station.
-
-    Returns
-    -------
-    cf : ImageD11.columnfile.columnfile
-        Corrected peakfile (new object).
-    """
-    
-    spat = blobcorrector.eiger_spatial( dxfile = dxfile, dyfile = dyfile )
-    cf = columnfile.colfile_from_dict( spat( {t:cf.getcolumn(t) for t in cf.titles} ) )
-    cf.parameters.loadparameters(parfile)
-    cf.updateGeometry()
-    
-    return cf
-
-
-def correct_disorsion_frelon( cf, parfile, splinefile, detector_dim = [2048,2048]):
-    """
-    Frelon detector distortion correction from a spline file, then update the geometry.
-
-    Uses a pixel look-up table: adds corrected columns sc, fc.
-
-    Parameters
-    ----------
-    cf : ImageD11.columnfile.columnfile
-        Peakfile with s_raw, f_raw.
-    parfile : str
-        Parameter file.
-    splinefile : str
-        Detector spline file.
-    detector_dim : list of int
-        Detector size (pixels).
-
-    Returns
-    -------
-    cf : ImageD11.columnfile.columnfile
-    """
-    
-    spat = blobcorrector.correctorclass(splinefile)
-    
-    # make pixel_lut  + substract xy grid coordinate (i,j) to keep only dx and dy arrays.
-    spat.make_pixel_lut((detector_dim[0], detector_dim[1]))
-    i, j = np.mgrid[ 0:detector_dim[0], 0:detector_dim[1] ]
-    dx = spat.pixel_lut[0] - i
-    dy = spat.pixel_lut[1] - j
-    
-    # get integer pixel index (si,fi) of each peak
-    si = np.round(cf['s_raw']).astype(int)
-    fi = np.round(cf['f_raw']).astype(int)
-    
-    # apply dx dy correction on s_raw / f_raw
-    sc = (dx[ si, fi ] + cf.s_raw).astype(np.float32)
-    fc = (dy[ si, fi ] + cf.f_raw).astype(np.float32)
-    
-    # add corrected arrays as new columns
-    cf.addcolumn(sc, 'sc')
-    cf.addcolumn(fc, 'fc')
-    
-    # load parameters and update geometry
-    cf.parameters.loadparameters(parfile)
-    cf.updateGeometry()
-    
-    return cf
-
-
-def fix_flt( cf, splinefile, parfile ):
-    """
-    Spline distortion correction peak by peak (slow), then update the geometry.
-
-    Parameters
-    ----------
-    cf : ImageD11.columnfile.columnfile
-        Peakfile with s_raw, f_raw.
-    splinefile : str
-        Detector spline file.
-    parfile : str
-        Parameter file.
-    """
-    spat = blobcorrector.correctorclass(splinefile)
-    
-    if any(['s_raw' in cf.titles, 'f_raw' in cf.titles]):
-        cf.addcolumn( cf.s_raw.copy(), 'sc' )
-        cf.addcolumn( cf.f_raw.copy(), 'fc' )
-    
-    for i in tqdm.tqdm(range( cf.nrows )):
-        cf.sc[i], cf.fc[i] = spat.correct( cf.s_raw[i], cf.f_raw[i] )
-    cf.parameters.loadparameters(parfile)
-    cf.updateGeometry()
 
 
 # unit cell parameters, hkl rings etc.
@@ -828,90 +722,114 @@ def split_xy_chunks(cf,ds, nx, ny, doplot=True):
     
 # Image reconstruction: do filtered back projection or use friedel pairs to reconstruct a 2D image of the sample
 ########################################################################################
-def iradon_recon(cf, obins, ybins, mask=None, doplot=True, weight_by_intensity=True,circle=True, norm=False, **kwargs):
+def iradon_recon(cf, ds, mask=None, y0=None, weight_by_intensity=True,
+                 norm_per_angle=True, norm=False, half_scan=None, pad=None,
+                 filter_name='hamming', workers=1, doplot=True, **kwargs):
     """
-    Sinogram and filtered back-projection reconstruction of a peakfile.
+    Compute a sinogram from peaks and reconstruct it by filtered back-projection,
+    with the rotation axis at y0.
 
-    Parameters
-    ----------
-    cf : ImageD11.columnfile.columnfile
-        Peakfile.
-    obins : ndarray
-        omega bin edges (e.g. ds.obinedges).
-    ybins : ndarray
-        dty bin edges (e.g. ds.ybinedges).
-    mask : ndarray of bool, optional
-        Peak selection.
-    doplot : bool
-        Plot sinogram and reconstruction.
-    weight_by_intensity : bool
-        Weight peaks by log(e + sum_intensity).
-    circle : bool
-        Passed to skimage.transform.iradon.
-    norm : bool
-        Normalise the reconstruction.
-    **kwargs
-        Passed to matplotlib.
+    Args:
+    ---------
+    cf    : ImageD11 columnfile with omega, dty and sum_intensity
+    ds    : ImageD11.sinograms.dataset.DataSet. Its bins (ds.obinedges,
+            ds.ybinedges) are used for the sinogram (via ds.sinohist).
+    mask  : boolean array of length cf.nrows to filter peaks (default: all)
+    y0    : dty of the rotation axis. Default: ds.y0, else ds.guess_y0()
+            (centre of the scanned range, only right for symmetric scans).
+    weight_by_intensity : weight peaks by log(e + sum_intensity) (default True).
+            Otherwise each peak counts 1.
+    norm_per_angle : divide each projection (omega column) by its maximum
+            (default True, as before).
+    norm  : scale the reconstruction to its 99.95th percentile, clipped to 1.
+    half_scan : apply the half-scan weighting (axis row x0.5, unmeasured side x0).
+            Default None: True if ds.ybin_real_mask exists and holds padded bins
+            (i.e. ds.correct_bins_for_half_scan was called).
+    pad   : extra pixels added to the reconstruction size. Default: the minimum
+            from geometry.sino_shift_and_pad so the whole scanned range fits.
+    filter_name : FBP filter ('ramp', 'shepp-logan', 'cosine', 'hamming', 'hann')
+    workers : threads for the back-projection
+    doplot : plot sinogram and reconstruction
+    **kwargs : passed to matplotlib imshow
 
-    Returns
-    -------
-    f : matplotlib Figure
-    sino : ndarray
-        Sinogram.
-    r : ndarray
-        Reconstruction.
+    Returns:
+    ---------
+    sino  : (ny, nomega) sinogram, dty along axis 0 (rows = ds.ybincens)
+    recon : (N, N) reconstruction, pixel size ds.ystep. The rotation axis is on
+            pixel (N//2, N//2): recon[i, j] is at sx = (i - N//2) * ystep,
+            sy = -(j - N//2) * ystep (ImageD11 "reconstruction space", see
+            ImageD11.sinograms.geometry). Plot with origin='lower'.
     """
-    if mask is None :
-        mask=np.full(cf.nrows,True)
-        
-    if weight_by_intensity is True:
-        weights = np.log(np.exp(1)+cf.sum_intensity[mask])
+    if mask is None:
+        mask = np.ones(cf.nrows, dtype=bool)
+    if y0 is None:
+        if getattr(ds, 'y0', None) is None:
+            ds.guess_y0()
+            print('iradon_recon: ds.y0 not set, using centre of scan y0 =', ds.y0)
+        y0 = ds.y0
+
+    if weight_by_intensity:
+        weights = np.log(np.exp(1) + cf.sum_intensity[mask])
     else:
-        weights = np.ones(cf.sum_intensity[mask].shape)
-    
-    sino= fast_histogram.histogram2d( cf.dty[mask], 
-                                      cf.omega[mask],
-                                      weights = weights, 
-                                      range = [[ybins[0], ybins[-1]],
-                                               [obins[0], obins[-1]]],
-                                      bins = (len(ybins)-1, len(obins)-1) )
-    
-    outsize = sino.shape[0]
-    
-    #if norm is True:
-    ycenter = len(ybins)/2 -1
-    if ycenter%1 == 0:
-        bc = int(ycenter)
-        sino[bc,:] = sino[bc,:]/2
-    
-    #print(bcenter)
-    sino = (sino/np.nanmax(sino,axis=0))
-    sino = np.nan_to_num(sino, nan=0, copy=False)
-    
-    r = skimage.transform.iradon(sino,theta=obins[:-1],output_size = outsize, circle=circle)
-    
-    
-    if norm is True:
-        rmax = np.percentile(r,99.95)
-        r = np.where(r <= rmax, r/rmax, 1)
+        weights = np.ones(mask.sum())
 
-    print(sino.shape, r.shape)
+    # sinohist bins on (omega, dty) -> transpose to (dty, omega) for iradon
+    sino = ds.sinohist(weights=weights, omega=cf.omega[mask],
+                       dty=cf.dty[mask]).T.astype(float)
 
-    f = None
-    if doplot is True:
-        f, a = pl.subplots(1,2, figsize=(10,5), constrained_layout=True)
-        a[0].pcolormesh( obins, ybins, sino, **kwargs);
-        a[0].set_ylabel('dty')
+    if norm_per_angle:
+        colmax = sino.max(axis=0)
+        sino = np.where(colmax > 0, sino / np.where(colmax > 0, colmax, 1), 0.)
+
+    # shift that moves the rotation axis (y0) onto row ny//2, as expected by iradon
+    ny = sino.shape[0]
+    ymin = ds.ybincens[0]
+    shift, minpad = geometry.sino_shift_and_pad(y0, ny, ymin, ds.ystep)
+    if pad is None:
+        pad = int(minpad)
+
+    if half_scan is None:
+        real = getattr(ds, 'ybin_real_mask', None)
+        half_scan = real is not None and not np.all(real)
+    sino_to_recon = sino
+    if half_scan:
+        sino_to_recon = roi_iradon.apply_halfmask_to_sino(
+            sino, axis_row=ny // 2 - shift,
+            real_mask=getattr(ds, 'ybin_real_mask', None))
+
+    recon = roi_iradon.run_iradon(sino_to_recon, ds.obincens, pad=pad,
+                                  shift=shift, workers=workers,
+                                  filter_name=filter_name)
+
+    if norm:
+        rmax = np.percentile(recon, 99.95)
+        recon = np.where(recon <= rmax, recon / rmax, 1.)
+
+    print('y0 = {:.4f}, shift = {:.3f} px, sino {}, recon {}'.format(
+        y0, shift, sino.shape, recon.shape))
+
+    if doplot:
+        import matplotlib.pyplot as pl
+        n = recon.shape[0]
+        lo = (-(n // 2) - 0.5) * ds.ystep
+        hi = (n - n // 2 - 0.5) * ds.ystep
+        f, a = pl.subplots(1, 2, figsize=(10, 5), constrained_layout=True)
+        a[0].imshow(sino, aspect='auto', origin='lower', interpolation='nearest',
+                    extent=(ds.obinedges[0], ds.obinedges[-1],
+                            ds.ybinedges[0], ds.ybinedges[-1]), **kwargs)
+        a[0].axhline(y0, color='r', lw=0.8, ls='--')
         a[0].set_xlabel('omega')
-        a[0].set_title('sinogram')
-
-        # r is in ImageD11 reconstruction order (X, -Y): show it as TensorMap.plot (x right, y up)
-        a[1].imshow(np.flip(r, 1).T, origin='lower', **kwargs);
-        a[1].set_xlabel('x')
-        a[1].set_ylabel('y')
-        a[1].set_title('iradon reconstruction')
-
-    return f, sino, r
+        a[0].set_ylabel('dty')
+        a[0].set_title('sinogram (red: y0)')
+        # rows = sx, columns = -sy (reconstruction space)
+        a[1].imshow(recon, origin='lower', extent=(-lo, -hi, lo, hi), **kwargs)
+        a[1].plot(0, 0, 'r+')
+        a[1].set_xlabel('sy (axis reversed)')
+        a[1].set_ylabel('sx')
+        a[1].set_title('iradon reconstruction (+: rotation axis)')
+    else:
+        f = None
+    return f, sino, recon
 
 
 
