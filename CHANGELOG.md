@@ -1,0 +1,34 @@
+# Changelog
+
+All notable changes to pf3dxrd are documented here. The format is based on
+[Keep a Changelog](https://keepachangelog.com/); versions follow PEP 440 and are
+tagged `v0.1.0`, `v0.2.0`, ...
+
+## [Unreleased]
+
+### Changes in progress
+- (next milestone: v0.2.0)
+
+## [v0.1.0] - 2026-12-21
+
+### Added
+- pf3dxrd: pixel-by-pixel processing of scanning-3DXRD data using Friedel pairs.
+- Full notebook pipeline (fp0 -> fp5) plus a `run_papermill` batch driver for
+  many datasets.
+- Nb: every notebook sets `kernelspec` to `pf3dxrd`, shows a "select the pf3dxrd
+  kernel" note, and enables `%autoreload 2`.
+- `pf3dxrd` package (src layout): `crystal_structure`, `peak_mapping`,
+  `phase_mapping`, `local_indexing`, `refine_ubi`, `pixelmap`, `orientation`,
+  `grain_stress_fit`, `utils`.
+- Friedel-pair functionality on ImageD11 master (`ImageD11.friedel_pairs`,
+  `ImageD11.match_fpairs_s3dxrd`), pinned to
+  `ImageD11 @ git+https://github.com/FABLE-3DXRD/ImageD11.git@master`.
+- ESRF cluster setup: `setup_pf3dxrd_env.py` (S1: reuse the shared ESRF
+  environment; S2 `--venv`: isolated venv), which installs pf3dxrd editable +
+  ImageD11, pins `numpy==1.26.4`, and registers a `pf3dxrd` Jupyter kernel.
+- Dataset/geometry conventions and peakfile column layout documented in
+  `notebooks/README.md`.
+
+## License
+
+pf3dxrd is released under the GNU General Public License, version 3.
