@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pf3dxrd"
-version = "0.1.0"
+version = "0.2.0.dev0"
 description = "Processing scanning 3D X-ray diffraction data using Friedel pairs"
 readme = "README.md"
 authors = [{ name = "Jean-Baptiste Jacob", email = "jean-baptiste.jacob@esrf.fr" }]
