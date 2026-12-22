@@ -10,6 +10,7 @@ import os, sys, h5py, tqdm
 import numpy as np
 import matplotlib.pyplot as pl
 import gc
+import signal, threading, contextlib
 
 import fast_histogram
 import skimage.transform
@@ -264,6 +265,30 @@ def save_peaks(cf, ds, pksfile=None, save_mode='minimal', rows=None, exclude=Non
 
 # unit cell parameters, hkl rings etc.
 ########################################################################################
+@contextlib.contextmanager
+def timeout(seconds, exception=RuntimeError):
+    """
+    Raise `exception` if the block runs longer than `seconds` (replaces interruptingcow.timeout).
+
+    Uses SIGALRM, so it only works in the main thread of a process on unix
+    (also inside multiprocessing workers). Elsewhere the block runs without a limit.
+    """
+    if not hasattr(signal, 'setitimer') or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def _handler(signum, frame):
+        raise exception(f'timed out after {seconds} s')
+
+    old = signal.signal(signal.SIGALRM, _handler)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
+
 def lorentz_intensity(cf, rows=None):
     """
     Lorentz-corrected peak intensity, computed on the fly.

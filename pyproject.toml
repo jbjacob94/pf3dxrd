@@ -25,12 +25,10 @@ dependencies = [
   "fast_histogram",
   "scikit-image",
   "orix",
-  "xfab",
   "diffpy.structure",
   "Dans_Diffraction",
   "gemmi",
   "spglib",
-  "interruptingcow",
 ]
 
 [project.optional-dependencies]

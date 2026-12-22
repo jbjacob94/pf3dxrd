@@ -33,7 +33,6 @@ import ImageD11.sym_u
 from pf3dxrd import utils, pixelmap, peak_mapping, refine_ubi
 
 
-from interruptingcow import timeout
 
 @contextmanager
 def suppress_stdout():
@@ -744,7 +743,7 @@ def pixel_ubi_fit(args, loginfo=False):
             if ind.hits is None or len(ind.hits) == 0:
                 continue
             try:
-                with timeout(1., exception=RuntimeError):
+                with utils.timeout(1., exception=RuntimeError):
                     ind.scorethem()
             except RuntimeError:
                 #print(f'rings ({r1},{r2}): timeout')
