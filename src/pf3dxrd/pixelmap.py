@@ -68,6 +68,9 @@ class SampleMap:
         
         # grains
         self.grains = self.GRAINS_DICT()
+
+        # phase-specific data: {phase name: LAYER}, saved in TensorMap_<phase>
+        self.layers = {}
         
         self.h5name = h5name
         self.dsname = os.path.basename(h5name).split('_x')[0] if h5name else None
@@ -240,6 +243,30 @@ class SampleMap:
             return scalebar
         
     
+    class LAYER:
+        """
+        Phase-specific data columns of one phase (phase mapping, indexing,
+        strain, ...), flat (nx*ny, ...) like the main columns, plus attributes
+        (attrs: thresholds, tolerances, ...). Saved in TensorMap_<phase>.
+        """
+        def __init__(self):
+            self.cols = {}
+            self.attrs = {}
+
+        def __str__(self):
+            return f"layer: columns {list(self.cols)}, attrs {self.attrs}"
+
+        def __getattr__(self, name):
+            cols = self.__dict__.get('cols', {})
+            if name in cols:
+                return cols[name]
+            raise AttributeError(name)
+
+        def titles(self):
+            """Names of the data columns."""
+            return list(self.cols)
+
+
     class PHASES:
         """Phases of the pixel map: one CS attribute per phase name, with pnames and pids lists sorted by phase id."""
         def __init__(self):
@@ -479,6 +506,37 @@ class SampleMap:
         """
         assert len(data) == self.grid.nx * self.grid.ny
         setattr(self, datacolname, data)
+
+
+    def add_layer_data(self, pname, data, datacolname, **attrs):
+        """
+        Add (or replace) phase-specific data column `datacolname` of phase `pname`.
+
+        Parameters
+        ----------
+        pname : str
+            Phase name (must be in self.phases).
+        data : array
+            Shape (nx*ny, ...) or (ny, nx, ...).
+        datacolname : str
+            Column name.
+        **attrs
+            Layer attributes to set (e.g. completeness_threshold=0.3).
+        """
+        assert pname in self.phases.pnames and pname != 'notIndexed', f'unknown phase {pname}'
+        data = np.asarray(data)
+        N = self.grid.nx * self.grid.ny
+        if data.shape[:2] == self.grid.shape_yx:
+            data = data.reshape(N, *data.shape[2:])
+        assert len(data) == N
+        layer = self.layers.setdefault(pname, self.LAYER())
+        layer.cols[datacolname] = data
+        layer.attrs.update(attrs)
+
+
+    def get_layer_data(self, pname, datacolname):
+        """Copy of phase-specific column `datacolname` of phase `pname`."""
+        return self.layers[pname].cols[datacolname].copy()
         
         
         
@@ -492,7 +550,7 @@ class SampleMap:
         
     def titles(self):
         """Names of the data columns."""
-        return [t for t in self.__dict__.keys() if t not in ['grid', 'phases', 'grains', 'h5name','dsname'] ]
+        return [t for t in self.__dict__.keys() if t not in ['grid', 'phases', 'grains', 'h5name','dsname', 'layers'] ]
         
     
     
@@ -624,7 +682,7 @@ class SampleMap:
         
         # update columns
         for datacolname in self.__dict__.keys():
-            if datacolname in ['grid', 'xyi', 'xi', 'yi', 'phases', 'h5name', 'grains', 'dsname']:
+            if datacolname in ['grid', 'xyi', 'xi', 'yi', 'phases', 'h5name', 'grains', 'dsname', 'layers']:
                 continue
             
             msk = self.get_phase_mask(pname)
@@ -1150,7 +1208,8 @@ class SampleMap:
         bad_px_mask : array of bool, optional
             Pixels shown in bad_px_color.
         phase : str, optional
-            Show only this phase. Needed for grain boundaries.
+            Show only this phase. Needed for grain boundaries. If the phase
+            layer has a column `prop`, that column is plotted (all its pixels).
         label : str, optional
             Colour bar label. Default: prop.
         dim : int
@@ -1190,14 +1249,19 @@ class SampleMap:
             data = prop(self).copy()
             if label is None:
                 label = get_lambda_expression(prop)
+        elif phase is not None and phase in self.layers and prop in self.layers[phase].cols:
+            data = self.get_layer_data(phase, prop)   # phase-specific column: all its pixels
+            if label is None:
+                label = prop
         else:
             data = self.get(prop).copy()
             if label is None:
                 label = prop
         is_phase_map = (not callable(prop)) and prop in ('phase_ids', 'phase_id')
+        from_layer = (not callable(prop)) and phase is not None and phase in self.layers and prop in self.layers[phase].cols
 
-        # phase selection
-        if phase is not None:
+        # phase selection (main columns: pixels of this dominant phase)
+        if phase is not None and not from_layer:
             pm = self.get_phase_mask(phase)
             unassigned = data[self.phase_ids == -1]
             if len(unassigned):
@@ -1242,7 +1306,7 @@ class SampleMap:
             if callable(bad_px_mask):
                 bad_px_mask = bad_px_mask(self)
             bad_px_mask = np.array(bad_px_mask, dtype=bool)
-            if phase is not None:
+            if phase is not None and not from_layer:
                 bad_px_mask[~pm] = False
             self._draw_map(ax, self.grid.to_2d(bad_px_mask).astype(float), overlay=True,
                            cmap=mcolors.ListedColormap(['none', bad_px_color]), vmin=0, vmax=1)
@@ -1693,7 +1757,10 @@ class SampleMap:
           (U, unitcell) and the pixel indices are not saved.
         - grid: xbins, ybins, xi, yi, xyi as (ny, nx) maps; pixel_size,
           pixel_unit, y0, bin0, dty_unit as attributes.
-        - phases/<name>: phase_id, cif_path (attributes), cif_file.
+        - TensorMap_<phase>: phase-specific columns (self.layers), layer attrs
+          as group attributes.
+        - phases/<name>: phase_id, cif_path (attributes), cif_file, rings
+          (ring table, if the phase has one).
         - grains: one row per grain (see save_grains_table).
 
         Parameters
@@ -1732,8 +1799,20 @@ class SampleMap:
         phases_i = {cs.phase_id: cs.to_ImageD11_unitcell() for cs in self.phases.as_dict().values()}
         steps = [self.grid.pixel_size] * 3
         tensor_map.TensorMap(maps=maps, phases=phases_i, steps=steps).to_h5(h5name, h5group='TensorMap_main')
+        # phase-specific columns -> TensorMap_<phase>
+        for pname, layer in self.layers.items():
+            if not layer.cols:
+                continue
+            pid = self.phases.get(pname).phase_id
+            lmaps = {k: self.grid.to_2d(v)[np.newaxis] for k, v in layer.cols.items()}
+            tensor_map.TensorMap(maps=lmaps, phases={pid: phases_i[pid]}, steps=steps).to_h5(
+                h5name, h5group=f'TensorMap_{pname}')
 
         with h5py.File(h5name, 'a') as f:
+            for pname, layer in self.layers.items():
+                if layer.cols:
+                    f[f'TensorMap_{pname}'].attrs['phase'] = pname
+                    f[f'TensorMap_{pname}'].attrs.update(layer.attrs)
             f.attrs['format_version'] = FORMAT_VERSION
             f.attrs['h5path'] = h5name
             if self.dsname is not None:
@@ -1761,6 +1840,8 @@ class SampleMap:
                     phase.create_dataset('cif_file', data=cs.cif_file, dtype=h5py.string_dtype())
                 except Exception:
                     print('error in saving cif file for phase', pname)
+                if getattr(cs, 'rings', None) is not None and hasattr(cs, 'rings_to_hdf'):
+                    cs.rings_to_hdf(phase.create_group('rings'))   # ring table + selection
 
             # 4 - grains
             skip = ['hkl', 'etasigns'] if save_mode_grains_dict == 'minimal' else []
@@ -1881,10 +1962,30 @@ def _load_v2(h5name, debug=0):
         grid_attrs = {k: gg.attrs[k] for k in ('pixel_size', 'pixel_unit', 'y0', 'bin0', 'dty_unit') if k in gg.attrs}
         phase_info = _read_phase_info(f['phases'], 'phase_id') if 'phases' in f else []
         grainsdict = load_grains_table(f['grains']) if 'grains' in f else {}
+        dsname = f.attrs.get('dsname', None)
 
     pixelmap = _new_map_with_phases(h5name, xbins, ybins, grid_attrs, phase_info, debug=debug)
-    tmap = tensor_map.TensorMap.from_h5(h5name, h5group='TensorMap_main')
+    if dsname is not None:
+        pixelmap.dsname = dsname
+    with h5py.File(h5name, 'r') as f:
+        layer_groups = [k for k in f.keys() if k.startswith('TensorMap_') and k != 'TensorMap_main']
+        layer_attrs = {k: dict(f[k].attrs) for k in layer_groups}
+        for pname in pixelmap.phases.as_dict():
+            cs = pixelmap.phases.get(pname)
+            if f'phases/{pname}/rings' in f and hasattr(cs, 'rings_from_hdf'):
+                cs.rings_from_hdf(f[f'phases/{pname}/rings'])
     N = len(pixelmap.xyi)
+    for k in layer_groups:
+        pname = layer_attrs[k].pop('phase', k[len('TensorMap_'):])
+        if pname not in pixelmap.phases.pnames:
+            print(f'{k}: phase {pname} not in phases, not loaded')
+            continue
+        lt = tensor_map.TensorMap.from_h5(h5name, h5group=k)
+        for name in lt.keys():
+            a = lt.maps[name][0]
+            pixelmap.add_layer_data(pname, a.reshape(N, *a.shape[2:]), name)
+        pixelmap.layers[pname].attrs.update(layer_attrs[k])
+    tmap = tensor_map.TensorMap.from_h5(h5name, h5group='TensorMap_main')
     for name in tmap.keys():
         a = tmap.maps[name][0]
         pixelmap.add_data(a.reshape(N, *a.shape[2:]), name)

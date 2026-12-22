@@ -24,6 +24,10 @@ tagged `v0.1.0`, `v0.2.0`, ...
   U and unitcell are computed from UBI on load, not saved. Old files load
   as before and are converted in memory (UBI = 0 -> NaN); convert_xmap writes
   the new format.
+- SampleMap layers: phase-specific columns (add_layer_data, get_layer_data),
+  saved in TensorMap_<phase> with the layer attributes; plot(prop, phase=...)
+  plots the layer column when there is one. Phase ring tables
+  (cs.rings_to_hdf / rings_from_hdf, if available) saved in phases/<name>/rings.
 
 ## [v0.1.0] - 2026-12-21
 
