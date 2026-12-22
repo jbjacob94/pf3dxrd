@@ -10,6 +10,7 @@ import os, sys, h5py, tqdm
 import numpy as np
 import matplotlib.pyplot as pl
 import gc
+import signal, threading, contextlib
 
 import fast_histogram
 import skimage.transform
@@ -28,7 +29,8 @@ HDF_INTS = columnfile.INTS + ['xyi', 'grain_ids']             # store as np.int3
 HDF_LONGINTS = ['fp_id', 'quadruplet_id']                    # store as np.int64 : max ~ 9.22e18 (+ every column ending in 'pair_id')
 HDF_SHORTINTS = ['h','k','l','xi','yi','phase_ids']          # store as np.int16 : max = 32767
 # col to exclude in "minimal" saving mode (can be recomputed with info from other columns, but takes a bit longer)
-HDF_MINIMAL_EXCLUDE = ['xl', 'yl', 'zl', 'tth', 'tthc', 'eta', 'gx', 'gy', 'gz', 'ds', 'dsc', 'sx', 'sy', 'r_dist', 'xi', 'yi']
+HDF_MINIMAL_EXCLUDE = ['xl', 'yl', 'zl', 'tth', 'tthc', 'eta', 'gx', 'gy', 'gz', 'ds', 'dsc', 'sx', 'sy', 'r_dist', 'xi', 'yi',
+                       'norm_intensity']   # norm_intensity: computed on the fly, see lorentz_intensity
 
 
 def hdf_dtype(colname):
@@ -263,6 +265,54 @@ def save_peaks(cf, ds, pksfile=None, save_mode='minimal', rows=None, exclude=Non
 
 # unit cell parameters, hkl rings etc.
 ########################################################################################
+@contextlib.contextmanager
+def timeout(seconds, exception=RuntimeError):
+    """
+    Raise `exception` if the block runs longer than `seconds` (replaces interruptingcow.timeout).
+
+    Uses SIGALRM, so it only works in the main thread of a process on unix
+    (also inside multiprocessing workers). Elsewhere the block runs without a limit.
+    """
+    if not hasattr(signal, 'setitimer') or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def _handler(signum, frame):
+        raise exception(f'timed out after {seconds} s')
+
+    old = signal.signal(signal.SIGALRM, _handler)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def lorentz_intensity(cf, rows=None):
+    """
+    Lorentz-corrected peak intensity, computed on the fly.
+
+    sum_intensity * sin(2theta) * |sin(eta)|, the 3DXRD Lorentz factor (as
+    ImageD11.refinegrains.lf). Not stored in the peakfile.
+
+    Parameters
+    ----------
+    cf : ImageD11.columnfile.columnfile
+        Peakfile with sum_intensity, tth and eta.
+    rows : array_like, optional
+        Row indices or bool mask. Default: all rows.
+
+    Returns
+    -------
+    ndarray
+    """
+    if rows is None:
+        rows = slice(None)
+    return (cf.sum_intensity[rows] * np.sin(np.radians(cf.tth[rows]))
+            * np.abs(np.sin(np.radians(cf.eta[rows]))))
+
+
 def get_uc(cf):
     """
     Unit cell and hkl rings from the parameters of a columnfile.
