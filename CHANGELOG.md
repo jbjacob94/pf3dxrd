@@ -8,6 +8,10 @@ tagged `v0.1.0`, `v0.2.0`, ...
 
 ### Changes in progress
 - (next milestone: v0.2.0)
+- pixelmap: grid stores y0, bin0 and dty_unit (from the dataset, saved as grid
+  attributes) to place the map in sample coordinates; maps reshaped (ny, nx)
+  so non-square grids work; old maps with phase_id / grain_id columns load as
+  phase_ids / grain_ids.
 
 ## [v0.1.0] - 2026-12-21
 

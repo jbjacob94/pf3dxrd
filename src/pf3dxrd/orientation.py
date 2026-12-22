@@ -59,12 +59,12 @@ def segment_grains(xmap, pname, Ucol='U', threshold_deg=10, min_grain_size=3):
     nx, ny = xmap.grid.nx, xmap.grid.ny
     cs = xmap_p.phases.get(pname)
     uc = ImageD11.unitcell.unitcell(cs.cell, cs.spg_no)
-    pm = xmap.get_phase_mask(pname).reshape(nx,ny)
+    pm = xmap.get_phase_mask(pname).reshape(ny,nx)   # (y, x) grid
     sym = cs.orix_phase.point_group.laue
 
     # Get orientation array
     ori = uc.get_orix_orien_fast(xmap_p.get(Ucol))
-    ori = ori.reshape((nx, ny))
+    ori = ori.reshape((ny, nx))
 
     # Misorientation with right and bottom neighbors
     mis_x = oq.Misorientation(ori[:, :-1] * ~ori[:, 1:], symmetry=(sym, sym)).to_axes_angles() 
@@ -143,7 +143,7 @@ def local_misorientation(xmap, pname, Ucol='U', kernel_size=3, threshold_deg=10,
 
     ori = oq.Orientation.from_matrix(xmap_p.get(Ucol), symmetry=sym)
     nx, ny = xmap.grid.nx, xmap.grid.ny
-    U = ori.to_matrix().reshape(nx, ny, 3, 3)
+    U = ori.to_matrix().reshape(ny, nx, 3, 3)   # (y, x) grid
 
     threshold_rad = np.radians(threshold_deg)
 

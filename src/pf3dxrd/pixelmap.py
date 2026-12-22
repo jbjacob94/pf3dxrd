@@ -95,7 +95,7 @@ class Pixelmap:
         -------
         Pixelmap
         """
-        grid_shape = self.grid.shape
+        grid_shape = self.grid.shape_yx   # (ny, nx): flat columns are y outer, x inner
         N = np.prod(grid_shape)
         target = self.copy()
 
@@ -113,10 +113,10 @@ class Pixelmap:
         return target
 
     def flatten(self):
-        """Reshape grid-shaped (nx, ny, ...) columns back to flat arrays, in place. Needed for plotting."""
+        """Reshape grid-shaped (ny, nx, ...) columns back to flat arrays, in place. Needed for plotting."""
         def flatten_xy(a):
             return a.reshape(a.shape[0] * a.shape[1], *a.shape[2:])
-        assert self.xi.shape == self.grid.shape, 'xmap has the wrong shape. are you sure it is in grid mode?'
+        assert self.xi.shape == self.grid.shape_yx, 'xmap has the wrong shape. are you sure it is in grid mode?'
 
         for name in self.titles():
             val = self.get(name)
@@ -178,11 +178,27 @@ class Pixelmap:
             self.ny = len(ybins)
             self.pixel_size = 1
             self.pixel_unit = 'um'
+            # sample coordinates (see create_from_dataset): pixel i is centred at
+            # (bin0 + i * ystep - y0) * dty_unit, in pixel_unit, rotation axis at 0.
+            # None for maps without dataset information: plots are centred on the map.
+            self.y0 = None         # rotation axis position (ds.y0), dty units
+            self.bin0 = None       # ds.ybinedges[0], centre of pixel 0, dty units
+            self.dty_unit = None   # length of one dty unit in pixel_unit
             
             
         def __str__(self):
             return f"grid: size: {self.shape}, pixel size: {self.pixel_size:.2f} {self.pixel_unit}"
-   
+
+        @property
+        def shape_yx(self):
+            """Shape of a 2D map array: (ny, nx), as in TensorMap (Y, X)."""
+            return (self.ny, self.nx)
+
+        def to_2d(self, a):
+            """Reshape a flat (N, ...) column to a (ny, nx, ...) map (view, no copy)."""
+            a = np.asarray(a)
+            return a.reshape(self.ny, self.nx, *a.shape[1:])
+
         def scalebar(self):
             """matplotlib-scalebar ScaleBar for map plots."""
             scalebar =  ScaleBar(dx = self.pixel_size,
@@ -1077,19 +1093,19 @@ class Pixelmap:
 
         # reshape
         if len(data.shape) == 1:
-            data2D = data.reshape(nx,ny)
+            data2D = self.grid.to_2d(data)
             title = f'{label}'
         else:
-            data2D = data[:,dim].reshape(nx,ny)
+            data2D = self.grid.to_2d(data[:,dim])
             title = f'{label}_{dim}'
         #smooth
         if smooth:
             data2D = ndi.median_filter(data2D, size=mf_size)
         # define alpha (transparency)
         if callable(alpha_scale):
-            alpha2D = alpha_scale(self).reshape(nx,ny)
+            alpha2D = self.grid.to_2d(alpha_scale(self))
         elif alpha_scale is not None:
-            alpha2D = self.get(alpha_scale).reshape(nx,ny)
+            alpha2D = self.grid.to_2d(self.get(alpha_scale))
 
         # define mask for bad px
         if bad_px_mask is not None:
@@ -1097,7 +1113,7 @@ class Pixelmap:
                 bad_px_mask = bad_px_mask(self)
             if phase is not None:
                 bad_px_mask[~pm] = 0
-            bad2D = bad_px_mask.reshape(nx,ny)
+            bad2D = self.grid.to_2d(bad_px_mask)
         
         # plot
         ###########
@@ -1228,7 +1244,7 @@ class Pixelmap:
         for i, (a,t) in enumerate(zip(ax, titles)):
             a.set_aspect('equal')
             a.set_axis_off()
-            x = data_array[:,i].reshape(nx,ny)
+            x = self.grid.to_2d(data_array[:,i])
             if smooth:
                 x = ndi.median_filter(x, size=mf_size)
             xc = data_array[:, i]
@@ -1351,8 +1367,7 @@ class Pixelmap:
         assert phase in self.phases.pnames, 'phase name not recognized'
         
         #map grid
-        nx, ny = self.grid.shape
-        xb, yb = self.grid.xbins, self.grid.ybins
+        ny, nx = self.grid.shape_yx
     
         # phase symmetry
         cs =  self.phases.get(phase)
@@ -1370,8 +1385,8 @@ class Pixelmap:
         m_selec = (self.phase_ids == cs.phase_id) & (self.nindx > 0)  #  mask for unindexed / bad pixels
         
         if smooth:
-            Umats_smooth = orientation.local_orientation_smooth_orix(Umats.reshape(nx,ny,3,3), sym, kernel_size=smooth_kernel_size,
-                                                                     global_mask = m_selec.reshape(nx,ny), local_mask=None,
+            Umats_smooth = orientation.local_orientation_smooth_orix(Umats.reshape(ny,nx,3,3), sym, kernel_size=smooth_kernel_size,
+                                                                     global_mask = m_selec.reshape(ny,nx), local_mask=None,
                                                                      threshold_deg=smooth_threshold)
             Umats = Umats_smooth.reshape(nx*ny,3,3)
         m_selec &= np.isfinite(Umats).all(axis=(1, 2))   # not indexed: U = NaN
@@ -1481,7 +1496,7 @@ class Pixelmap:
             rgba = np.column_stack((rgb,alpha))
             rgba[..., 3] = np.clip(alpha, 0, 1)
 
-            im = ax.pcolormesh(xb, yb, rgba.reshape(nx,ny,4),
+            im = ax.pcolormesh(xb, yb, self.grid.to_2d(rgba),
                                edgecolors='none',rasterized=True,
                                **kwargs)
             ax.set_aspect("equal")
@@ -1555,8 +1570,8 @@ class Pixelmap:
         nx, ny = self.grid.nx, self.grid.ny
         xb, yb = self.grid.xbins, self.grid.ybins
         # 2D masks
-        gb2D = self.get(f'gb_{pname}').reshape(nx,ny)
-        gb2D_resized = skimage.transform.resize(gb2D, (resolution_factor*nx, resolution_factor*ny), order=0,
+        gb2D = self.grid.to_2d(self.get(f'gb_{pname}'))
+        gb2D_resized = skimage.transform.resize(gb2D, (resolution_factor*ny, resolution_factor*nx), order=0,
                                                 anti_aliasing=False, preserve_range=True).astype(np.uint8)
 
         gb2D_skel = skimage.morphology.skeletonize(gb2D_resized)
@@ -1608,10 +1623,12 @@ class Pixelmap:
             #############
             grid_group = f.create_group('grid')
             
-            attr = 'pixel_size', 'pixel_unit'
+            attr = 'pixel_size', 'pixel_unit', 'y0', 'bin0', 'dty_unit'
             for item in self.grid.__dict__.keys():
                 if item in attr:
-                    grid_group.attrs[item] = self.grid.__getattribute__(item)
+                    val = self.grid.__getattribute__(item)
+                    if val is not None:   # hdf5 attributes cannot be None
+                        grid_group.attrs[item] = val
                 else:
                     data = self.grid.__getattribute__(item)
                     grid_group.create_dataset(item, data = data, dtype = int) 
@@ -1703,6 +1720,7 @@ def load_from_hdf5(h5name, debug=0):
         ybins  = f['grid/ybins'][()]
         pxsize = f['grid'].attrs['pixel_size']
         pxunit = f['grid'].attrs['pixel_unit']
+        grid_extra = {k: f['grid'].attrs[k] for k in ('y0', 'bin0', 'dty_unit') if k in f['grid'].attrs}
 
         # Load phases information : names ids, cif_path, cif_file (stored as list of strings)
         pnames, pids, cif_paths, cif_files = [], [], [], []
@@ -1744,6 +1762,14 @@ def load_from_hdf5(h5name, debug=0):
     # update grid
     pixelmap.grid.pixel_size = pxsize
     pixelmap.grid.pixel_unit = pxunit
+    for k, v in grid_extra.items():
+        setattr(pixelmap.grid, k, v)
+
+    # older maps: phase_id / grain_id columns, renamed phase_ids / grain_ids
+    for old, new, dtype in (('phase_id', 'phase_ids', np.int8), ('grain_id', 'grain_ids', np.int16)):
+        if old in data and new not in data:
+            data[new] = data.pop(old).astype(dtype)
+            print(f'{os.path.basename(h5name)}: old column {old} renamed {new}')
     
     # Add phases to Pixelmap
     for pname, pid, cpath, cfile in zip(pnames, pids, cif_paths, cif_files):
@@ -1917,6 +1943,11 @@ def create_from_dataset(ds, h5name = None, pixel_unit=None):
         # dty unit in micron from the dty motor name (ImageD11 table: dty -> 1, diffty -> 1000)
         xmap.grid.pixel_size = ds.ystep * friedel_pairs.guess_dty_unit_from_ds(ds)
         xmap.grid.pixel_unit = 'um'
+
+    # sample coordinates: rotation axis (y0) at 0, see GRID.extent
+    xmap.grid.dty_unit = xmap.grid.pixel_size / ds.ystep
+    xmap.grid.bin0 = float(ds.ybinedges[0])
+    xmap.grid.y0 = float(getattr(ds, 'y0', 0.0) or 0.0)
 
     return xmap
         
