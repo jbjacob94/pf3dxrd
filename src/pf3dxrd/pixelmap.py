@@ -1,5 +1,5 @@
 """
-Pixel map (Pixelmap): data of a scanning 3DXRD sample on a 2D pixel grid.
+Sample map (SampleMap, formerly Pixelmap): data of a scanning 3DXRD sample on a 2D pixel grid.
 
 Holds per-pixel data columns (phase, orientation, indexing metrics, strain,
 ...), the phases, the grid and a grain dictionary, with methods to segment
@@ -29,11 +29,16 @@ from pf3dxrd import crystal_structure, local_indexing, peak_mapping, orientation
 
     
        
-# Pixelmap Class
+# SampleMap Class
 ###########################################################################
 ###########################################################################
 
-class Pixelmap:
+FORMAT_VERSION = '2'                                  # hdf5 layout, see SampleMap.save_to_hdf5
+UBI_DERIVED = ('U', 'unitcell', 'B', 'UB', 'mt')      # computed from UBI on load, not saved
+GRID_COLUMNS = ('xi', 'yi', 'xyi')                    # pixel indices, saved in the grid group
+
+
+class SampleMap:
     """
     Data of a sample on a 2D pixel grid.
 
@@ -68,7 +73,7 @@ class Pixelmap:
         self.dsname = os.path.basename(h5name).split('_x')[0] if h5name else None
     
     def __str__(self):
-        return f"Pixelmap:\n size: {self.grid.shape},\n phases: {self.phases.pnames},\n phase_ids: " +\
+        return f"SampleMap:\n size: {self.grid.shape},\n phases: {self.phases.pnames},\n phase_ids: " +\
                f"{self.phases.pids},\n titles: {self.titles()}, \n grains: {len(self.grains.glist)}"
     
     def get(self,attr):
@@ -93,7 +98,7 @@ class Pixelmap:
 
         Returns
         -------
-        Pixelmap
+        SampleMap
         """
         grid_shape = self.grid.shape_yx   # (ny, nx): flat columns are y outer, x inner
         N = np.prod(grid_shape)
@@ -223,7 +228,7 @@ class Pixelmap:
    
         def scalebar(self, dx=None):
             """matplotlib-scalebar ScaleBar for map plots. dx: size of one data unit (default pixel_size,
-            for plots in pixel coordinates; 1 for plots in pixel_unit, as Pixelmap.plot)."""
+            for plots in pixel coordinates; 1 for plots in pixel_unit, as SampleMap.plot)."""
             scalebar =  ScaleBar(dx = self.pixel_size if dx is None else dx,
                                      units = self.pixel_unit,
                                      length_fraction=0.2,
@@ -607,7 +612,7 @@ class Pixelmap:
 
         Returns
         -------
-        Pixelmap
+        SampleMap
         """
         
         # make a copy of pixelmap
@@ -1680,12 +1685,21 @@ class Pixelmap:
 
     def save_to_hdf5(self, h5name=None, save_mode='minimal',  save_mode_grains_dict = 'minimal', debug=0):
         """
-        Save the pixel map to hdf5.
+        Save the sample map to hdf5 (format 2, see FORMAT_VERSION).
+
+        Layout:
+        - TensorMap_main: data columns as ImageD11 TensorMap maps (1, ny, nx, ...),
+          readable with ImageD11 TensorMap.from_h5. Columns derived from UBI
+          (U, unitcell) and the pixel indices are not saved.
+        - grid: xbins, ybins, xi, yi, xyi as (ny, nx) maps; pixel_size,
+          pixel_unit, y0, bin0, dty_unit as attributes.
+        - phases/<name>: phase_id, cif_path (attributes), cif_file.
+        - grains: one row per grain (see save_grains_table).
 
         Parameters
         ----------
         h5name : str, optional
-            Output file. Default: self.h5name.
+            Output file (overwritten). Default: self.h5name.
         save_mode : {'minimal', 'full'}
             'minimal' skips columns computed from grains and strain / stress
             columns.
@@ -1694,72 +1708,71 @@ class Pixelmap:
         debug : int
             Print details.
         """
-        # save path
         if h5name is None:
-            try:
-                h5name = self.h5name
-                h5name[0]
-            except:
-                print("please enter a path for the h5 file")
-        
-        with h5py.File(h5name, 'w') as f:
-            
+            h5name = self.h5name
+        if not h5name:
+            raise ValueError("please enter a path for the h5 file")
+        if os.path.exists(h5name):
+            os.remove(h5name)
+
+        # 1 - data columns -> TensorMap_main
+        N = len(self.xyi)
+        maps = {}
+        for item in self.titles():
+            if item in UBI_DERIVED or item in GRID_COLUMNS:
+                continue
+            if save_mode == 'minimal' and any([s in item for s in ['_g','strain','stress','eps','sigma']]):
+                continue
+            data = self.get(item)
+            if not (isinstance(data, np.ndarray) and data.ndim >= 1 and data.shape[0] == N):
+                continue
+            if debug:
+                print(item, data.shape, data.dtype)
+            maps[item] = self.grid.to_2d(data)[np.newaxis]
+        phases_i = {cs.phase_id: cs.to_ImageD11_unitcell() for cs in self.phases.as_dict().values()}
+        steps = [self.grid.pixel_size] * 3
+        tensor_map.TensorMap(maps=maps, phases=phases_i, steps=steps).to_h5(h5name, h5group='TensorMap_main')
+
+        with h5py.File(h5name, 'a') as f:
+            f.attrs['format_version'] = FORMAT_VERSION
             f.attrs['h5path'] = h5name
-            
-            # 1 - Save grid ('grid' group)
-            #############
+            if self.dsname is not None:
+                f.attrs['dsname'] = self.dsname
+
+            # 2 - grid
+            g = self.grid
             grid_group = f.create_group('grid')
-            
-            attr = 'pixel_size', 'pixel_unit', 'y0', 'bin0', 'dty_unit'
-            for item in self.grid.__dict__.keys():
-                if item in attr:
-                    val = self.grid.__getattribute__(item)
-                    if val is not None:   # hdf5 attributes cannot be None
-                        grid_group.attrs[item] = val
-                else:
-                    data = self.grid.__getattribute__(item)
-                    grid_group.create_dataset(item, data = data, dtype = int) 
-            
-            # 2 - Save phases ('phases' group)
-            ##############
+            for item in ('pixel_size', 'pixel_unit', 'y0', 'bin0', 'dty_unit', 'nx', 'ny'):
+                val = getattr(g, item, None)
+                if val is not None:   # hdf5 attributes cannot be None
+                    grid_group.attrs[item] = val
+            grid_group.create_dataset('xbins', data=np.asarray(g.xbins, dtype=np.int32))
+            grid_group.create_dataset('ybins', data=np.asarray(g.ybins, dtype=np.int32))
+            for item, dt in (('xi', np.int16), ('yi', np.int16), ('xyi', np.int32)):
+                grid_group.create_dataset(item, data=g.to_2d(self.get(item)).astype(dt), compression='gzip')
+
+            # 3 - phases
             phases_group = f.create_group('phases')
-            for pname, pid in zip(self.phases.pnames, self.phases.pids):
-                # create a new group for each phase
+            for pname, cs in self.phases.as_dict().items():
                 phase = phases_group.create_group(pname)
-                cs = self.phases.get(pname)
-                phase.attrs.update({ 'pid':pid})
-                phase.attrs.update({'cif_path':str(cs.cif_path)})
+                phase.attrs['phase_id'] = cs.phase_id
+                phase.attrs['cif_path'] = str(cs.cif_path)
                 try:
                     phase.create_dataset('cif_file', data=cs.cif_file, dtype=h5py.string_dtype())
-                except:
+                except Exception:
                     print('error in saving cif file for phase', pname)
-                
-            # 3 - save grains
-            ###############
-            if save_mode_grains_dict == 'minimal':
-                skip =  ['hkl', 'etasigns']
-            else:
-                skip = []
-            save_grains_dict(self.grains.dict, h5name, skip = skip)
 
-            # 4 - Save other data
-            skip = ['grid', 'xi', 'yi', 'phases', 'pksind', 'h5name', 'dsname', 'grains']  # things to skip
-            
-            for item in self.__dict__.keys():
-                if item in skip:
-                    continue
-                if save_mode == 'minimal' and any([s in item for s in ['_g','strain','stress','eps','sigma']]):
-                    continue
-                data = self.__getattribute__(item)
-                if debug:
-                    print(item) 
-                f.create_dataset(item, data = data, dtype = type(data.flatten()[0]))
+            # 4 - grains
+            skip = ['hkl', 'etasigns'] if save_mode_grains_dict == 'minimal' else []
+            save_grains_table(self.grains.dict, f.create_group('grains'), skip=skip)
 
-        print("Pixelmap saved to:", h5name)
-        
+        print(f"{type(self).__name__} saved to:", h5name)
 
 
 #############################
+Pixelmap = SampleMap   # old name, kept for older notebooks and scripts
+
+
 def get_lambda_expression(func):
     """Body of a lambda as a string, without the object prefix (e.g. 'xmap.'). None if not found."""
     if callable(func):
@@ -1800,69 +1813,30 @@ def fixhandedness(ubi):
 # Save / load functions
 ##########################    
 def load_from_hdf5(h5name, debug=0):
-    """Load a pixel map (grid, phases, data columns, grains) from an hdf5 file."""
+    """
+    Load a sample map from an hdf5 file.
+
+    Reads format 2 (TensorMap_main, grid, phases, grains; see
+    SampleMap.save_to_hdf5) and older files (flat columns), which are converted
+    in memory: old column names renamed, UBI = 0 (not indexed) set to NaN.
+    U and unitcell are computed from UBI.
+    """
     with h5py.File(h5name, 'r') as f:
-        # Load grid information 
-        xbins  = f['grid/xbins'][()]
-        ybins  = f['grid/ybins'][()]
-        pxsize = f['grid'].attrs['pixel_size']
-        pxunit = f['grid'].attrs['pixel_unit']
-        grid_extra = {k: f['grid'].attrs[k] for k in ('y0', 'bin0', 'dty_unit') if k in f['grid'].attrs}
+        version = f.attrs.get('format_version', None)
+    if version is None:
+        return _load_v1(h5name, debug=debug)
+    return _load_v2(h5name, debug=debug)
 
-        # Load phases information : names ids, cif_path, cif_file (stored as list of strings)
-        pnames, pids, cif_paths, cif_files = [], [], [], []
-        for pname, phase in f['phases'].items():
-            pid = phase.attrs['pid']
-            cif_path = phase.attrs['cif_path']
-            
-            try:    
-                cif_file_bytes = phase['cif_file'][()]
-                cif_file = [c.decode('utf-8') for c in cif_file_bytes]   # strings encoded, need to be decoded
-            except:
-                cif_file = '_'
-                
-            pnames.append(pname)
-            pids.append(pid)
-            cif_paths.append(cif_path)
-            cif_files.append(cif_file)
-        
-        if debug:
-            print(f'cif paths {cif_paths} \n files {cif_files} \n pnames {pnames} \n pids {pids}')
-            
-        # Load grains
-        if 'grains' in list(f.keys()):
-            grainsdict = load_grains_dict(h5name)
-        else:
-            grainsdict = {}
-    
-        # Load other data
-        skip = ['grid', 'phases', 'grains']
-        data = {}
-        for item in f.keys():
-            if item in skip:
-                continue
-            data[item] = f[item][()]
 
-    # Create a new Pixelmap object 
-    pixelmap = Pixelmap(xbins, ybins, h5name=h5name)
-    
-    # update grid
-    pixelmap.grid.pixel_size = pxsize
-    pixelmap.grid.pixel_unit = pxunit
-    for k, v in grid_extra.items():
+def _new_map_with_phases(h5name, xbins, ybins, grid_attrs, phase_info, debug=0):
+    """SampleMap with its grid and phases. phase_info: list of (pname, pid, cif_path, cif_file lines)."""
+    pixelmap = SampleMap(xbins, ybins, h5name=h5name)
+    for k, v in grid_attrs.items():
         setattr(pixelmap.grid, k, v)
 
-    # older maps: phase_id / grain_id columns, renamed phase_ids / grain_ids
-    for old, new, dtype in (('phase_id', 'phase_ids', np.int8), ('grain_id', 'grain_ids', np.int16)):
-        if old in data and new not in data:
-            data[new] = data.pop(old).astype(dtype)
-            print(f'{os.path.basename(h5name)}: old column {old} renamed {new}')
-    
-    # Add phases to Pixelmap
-    for pname, pid, cpath, cfile in zip(pnames, pids, cif_paths, cif_files):
+    for pname, pid, cpath, cfile in phase_info:
         if pname == "notIndexed":
             continue
-        
         # if cif_path is valid, load crystal structure from there; otherwise, try to load it from saved cif file
         try:
             cs = crystal_structure.CS(pname,pid,cpath)
@@ -1873,13 +1847,99 @@ def load_from_hdf5(h5name, debug=0):
                 crystal_structure.list_to_cif(cfile, tmpcif)
                 cs = crystal_structure.CS(pname,pid,tmpcif)
             cs.cif_path = cpath   # keep the original path; the cif text is in cs.cif_file
-    
         if cs is not None:
             pixelmap.phases.add_phase(pname, cs)
-                
+    return pixelmap
+
+
+def _read_phase_info(phases_group, pid_attr):
+    """[(pname, pid, cif_path, cif_file lines)] from an hdf5 'phases' group."""
+    info = []
+    for pname, phase in phases_group.items():
+        try:
+            cif_file = [c.decode('utf-8') for c in phase['cif_file'][()]]   # strings encoded, need to be decoded
+        except Exception:
+            cif_file = '_'
+        info.append((pname, phase.attrs[pid_attr], phase.attrs['cif_path'], cif_file))
+    return info
+
+
+def _add_ubi_derived(pixelmap):
+    """Columns U and unitcell from UBI (TensorMap, same as ImageD11.grain); NaN where UBI is NaN."""
+    if 'UBI' not in pixelmap.titles():
+        return
+    tmap = tensor_map.TensorMap(maps={'UBI': pixelmap.grid.to_2d(pixelmap.UBI)[np.newaxis]})
+    pixelmap.add_data(tmap.U[0].reshape(-1, 3, 3), 'U')
+    pixelmap.add_data(tmap.unitcell[0].reshape(-1, 6), 'unitcell')
+
+
+def _load_v2(h5name, debug=0):
+    """Load a format 2 file (see SampleMap.save_to_hdf5)."""
+    with h5py.File(h5name, 'r') as f:
+        gg = f['grid']
+        xbins, ybins = gg['xbins'][()], gg['ybins'][()]
+        grid_attrs = {k: gg.attrs[k] for k in ('pixel_size', 'pixel_unit', 'y0', 'bin0', 'dty_unit') if k in gg.attrs}
+        phase_info = _read_phase_info(f['phases'], 'phase_id') if 'phases' in f else []
+        grainsdict = load_grains_table(f['grains']) if 'grains' in f else {}
+
+    pixelmap = _new_map_with_phases(h5name, xbins, ybins, grid_attrs, phase_info, debug=debug)
+    tmap = tensor_map.TensorMap.from_h5(h5name, h5group='TensorMap_main')
+    N = len(pixelmap.xyi)
+    for name in tmap.keys():
+        a = tmap.maps[name][0]
+        pixelmap.add_data(a.reshape(N, *a.shape[2:]), name)
+    _add_ubi_derived(pixelmap)
+
+    pixelmap.grains.dict = grainsdict
+    pixelmap.grains.gids = list(grainsdict.keys())
+    pixelmap.grains.glist = list(grainsdict.values())
+    return pixelmap
+
+
+def _load_v1(h5name, debug=0):
+    """Load an old file (format 1: flat columns at the file root) and convert it in memory."""
+    with h5py.File(h5name, 'r') as f:
+        # Load grid information
+        xbins  = f['grid/xbins'][()]
+        ybins  = f['grid/ybins'][()]
+        grid_attrs = {k: f['grid'].attrs[k] for k in ('pixel_size', 'pixel_unit', 'y0', 'bin0', 'dty_unit')
+                      if k in f['grid'].attrs}
+        phase_info = _read_phase_info(f['phases'], 'pid')
+        if debug:
+            print(phase_info)
+
+        # Load grains
+        if 'grains' in list(f.keys()):
+            grainsdict = load_grains_dict(h5name)
+        else:
+            grainsdict = {}
+
+        # Load other data
+        skip = ['grid', 'phases', 'grains']
+        data = {}
+        for item in f.keys():
+            if item in skip:
+                continue
+            data[item] = f[item][()]
+
+    pixelmap = _new_map_with_phases(h5name, xbins, ybins, grid_attrs, phase_info, debug=debug)
+
+    # older maps: phase_id / grain_id columns, renamed phase_ids / grain_ids
+    for old, new, dtype in (('phase_id', 'phase_ids', np.int8), ('grain_id', 'grain_ids', np.int16)):
+        if old in data and new not in data:
+            data[new] = data.pop(old).astype(dtype)
+            print(f'{os.path.basename(h5name)}: old column {old} renamed {new}')
+    # not indexed: UBI = NaN (UBI = 0 in older maps)
+    if 'UBI' in data:
+        zero = (data['UBI'] == 0).all(axis=(1, 2))
+        if zero.any():
+            data['UBI'][zero] = np.nan
+            print(f'{os.path.basename(h5name)}: UBI = 0 set to NaN (not indexed) for {zero.sum()} pixels')
+
     # Add data
     for d in data.keys():
         pixelmap.add_data(data[d], d)
+    _add_ubi_derived(pixelmap)
     # Add grainsdict
     pixelmap.grains.dict = grainsdict
     pixelmap.grains.gids = list(grainsdict.keys())
@@ -1888,6 +1948,100 @@ def load_from_hdf5(h5name, debug=0):
     return pixelmap
 
 
+def convert_xmap(h5name, h5name_new=None):
+    """
+    Convert an old pixel map file to the current format (see SampleMap.save_to_hdf5).
+
+    Parameters
+    ----------
+    h5name : str
+        Old file (not modified).
+    h5name_new : str, optional
+        New file. Default: <h5name>_v2.h5.
+
+    Returns
+    -------
+    SampleMap
+    """
+    xmap = load_from_hdf5(h5name)
+    if h5name_new is None:
+        h5name_new = h5name.replace('.h5', '_v2.h5')
+    xmap.h5name = h5name_new
+    xmap.save_to_hdf5(h5name_new, save_mode='full', save_mode_grains_dict='full')
+    return xmap
+
+
+def save_grains_table(grainsdict, group, skip=None):
+    """
+    Save a grain dictionary as one table in an hdf5 group: one dataset per grain
+    attribute, one row per grain (grain_id gives the grain ids).
+
+    Fixed-shape attributes are stacked (n_grains, ...); variable-length arrays
+    (e.g. pxindx) are concatenated in <attr> with row limits in <attr>_offsets
+    (n_grains + 1). Attributes missing in some grains are not saved.
+
+    Parameters
+    ----------
+    grainsdict : dict
+        {grain id: ImageD11.grain.grain}.
+    group : h5py.Group
+        Output group.
+    skip : list of str
+        Grain attributes not saved.
+    """
+    skip = skip or []
+    gids = list(grainsdict.keys())
+    glist = list(grainsdict.values())
+    group.attrs['n_grains'] = len(gids)
+    group.create_dataset('grain_id', data=np.asarray(gids, dtype=np.int32))
+    if not glist:
+        return
+    props = set(p for g in glist for p in g.__dict__ if not p.startswith('_'))   # skip _U, _UB etc. (dependent)
+    for p in sorted(props):
+        if p in skip or p == 'gid':
+            continue
+        vals = [getattr(g, p, None) for g in glist]
+        if any(v is None for v in vals):
+            if not all(v is None for v in vals):
+                print(f'grain attribute {p} missing in some grains: not saved')
+            continue
+        if all(isinstance(v, str) for v in vals):
+            group.create_dataset(p, data=np.array(vals, dtype=object), dtype=h5py.string_dtype())
+            continue
+        arrs = [np.asarray(v) for v in vals]
+        if len(set(a.shape for a in arrs)) == 1:
+            group.create_dataset(p, data=np.stack(arrs), compression='gzip' if arrs[0].size > 1 else None)
+        else:   # variable length
+            flat = [a.reshape(len(a), -1) if a.ndim > 1 else a for a in arrs]
+            group.create_dataset(p, data=np.concatenate(flat), compression='gzip')
+            group.create_dataset(p + '_offsets', data=np.cumsum([0] + [len(a) for a in flat]).astype(np.int64))
+
+
+def load_grains_table(group):
+    """Grain dictionary {grain id: ImageD11.grain.grain} from a group written by save_grains_table."""
+    gids = group['grain_id'][()]
+    if len(gids) == 0:
+        return {}
+    cols = {}
+    for name, ds in group.items():
+        if name == 'grain_id' or name.endswith('_offsets'):
+            continue
+        vals = ds[()]
+        if h5py.check_string_dtype(ds.dtype) is not None:
+            vals = [v.decode('utf-8') if isinstance(v, bytes) else v for v in vals]
+        if name + '_offsets' in group:
+            off = group[name + '_offsets'][()]
+            vals = [vals[off[i]:off[i + 1]] for i in range(len(gids))]
+        cols[name] = vals
+    grainsdict = {}
+    for i, gi in enumerate(gids):
+        g = ImageD11.grain.grain(cols['ubi'][i])
+        g.gid = int(gi)
+        for name, vals in cols.items():
+            if name != 'ubi':
+                setattr(g, name, vals[i])
+        grainsdict[int(gi)] = g
+    return grainsdict
 
 
 def save_grains_dict(grainsdict, h5name, skip = None, debug=0):
@@ -2010,7 +2164,7 @@ def create_from_dataset(ds, h5name = None, pixel_unit=None):
 
     Returns
     -------
-    Pixelmap
+    SampleMap
     """
     
     # bins
@@ -2019,7 +2173,7 @@ def create_from_dataset(ds, h5name = None, pixel_unit=None):
     # initialize pixelmap
     if h5name is None:
         h5name = os.path.join(os.getcwd(), ds.dsname+'_xmap.h5')
-    xmap = Pixelmap(xb, yb, h5name = h5name)
+    xmap = SampleMap(xb, yb, h5name = h5name)
     
     # pixel size and unit
     if pixel_unit is not None:

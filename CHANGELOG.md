@@ -18,6 +18,12 @@ tagged `v0.1.0`, `v0.2.0`, ...
   plot, plot_strain_stress, plot_ipf_orientation and add_grain_boundaries;
   categorical phase_ids colours (cs.color, else tab10, or a custom cmap); new
   plot_maps for several columns or phases in one figure.
+- pixelmap: class renamed SampleMap (Pixelmap kept as alias). New hdf5 layout
+  (format_version 2): TensorMap_main (ImageD11 TensorMap maps, readable with
+  TensorMap.from_h5), grid (incl. xi, yi, xyi), phases, grains (one table).
+  U and unitcell are computed from UBI on load, not saved. Old files load
+  as before and are converted in memory (UBI = 0 -> NaN); convert_xmap writes
+  the new format.
 
 ## [v0.1.0] - 2026-12-21
 
