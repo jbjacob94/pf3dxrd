@@ -659,3 +659,222 @@ def group_rings(pmi, n_groups, nev=12, random_state=0):
 def ring_group_scores(H, groups):
     """Fraction of the rings of each group hit by each pixel, shape (npixels, ngroups). argmax = first-guess label."""
     return np.stack([H[:, groups == g].mean(axis=1) for g in range(groups.max() + 1)], axis=1)
+
+
+def choose_n_groups(eigenvalues, kmax=10):
+    """
+    Number of ring groups from the largest jump between consecutive eigenvalues
+    (eigengap heuristic), among the first kmax. Counts the major phases only:
+    minor phases appear as small extra groups at larger k (see scan_ring_groups).
+    """
+    ev = np.asarray(eigenvalues)[:kmax + 1]
+    return int(np.argmax(np.diff(ev)) + 1)
+
+
+def scan_ring_groups(pmi, ks, H=None, random_state=0):
+    """
+    Ring groups for several numbers of groups, to spot minor phases.
+
+    A minor phase shows up, as k grows, as a small group of rings that stays
+    together and that few pixels hit strongly.
+
+    Parameters
+    ----------
+    pmi : ndarray
+        ring_cooccurrence output.
+    ks : iterable of int
+    H : ndarray of bool, optional
+        ring_hits output (pixels x rings), to count the pixels that hit >= 3 rings of each group.
+
+    Returns
+    -------
+    out : dict
+        {k: {'groups': ndarray, 'sizes': ndarray, 'npix': ndarray or None}}
+    """
+    out = {}
+    for k in ks:
+        g, _ = group_rings(pmi, k, random_state=random_state)
+        npix = None if H is None else np.array([(H[:, g == c].sum(axis=1) >= 3).sum() for c in range(k)])
+        out[k] = {'groups': g, 'sizes': np.bincount(g, minlength=k), 'npix': npix}
+    return out
+
+
+def match_ring_groups(ring_ds, groups, phases, ds_tol=0.0013, Imin=0.01):
+    """
+    Fraction of the rings of each group explained by each candidate phase.
+
+    Parameters
+    ----------
+    ring_ds : ndarray
+        d* of the rings found in the data (data_rings).
+    groups : ndarray of int
+        group_rings output.
+    phases : list of crystal_structure.CS
+        With a ring table (CS.compute_rings).
+    ds_tol : float
+        d* tolerance.
+    Imin : float
+        Only the phase's rings with I >= Imin (relative to its strongest) count.
+
+    Returns
+    -------
+    M : ndarray, shape (ngroups, nphases)
+        M[g, p] = fraction of the rings of group g within ds_tol of a ring of phase p.
+    unique : ndarray, shape (ngroups, nphases)
+        Same, counting only rings that match phase p and no other candidate.
+    """
+    ring_ds = np.asarray(ring_ds)
+    hit = np.array([np.min(np.abs(ring_ds[:, None] - p.rings['ds'][p.rings['I'] >= Imin][None]), axis=1) <= ds_tol
+                    for p in phases])                         # (nphases, nrings)
+    only = hit & (hit.sum(axis=0) == 1)
+    ng = groups.max() + 1
+    M = np.array([hit[:, groups == g].mean(axis=1) for g in range(ng)])
+    U = np.array([only[:, groups == g].mean(axis=1) for g in range(ng)])
+    return M, U
+
+
+def best_pixels(scores, H, groups, group, n=20):
+    """
+    Pixels that best represent a ring group: highest score, then most rings hit.
+    Their summed d* pattern is the input for indexing an unknown phase.
+
+    Returns the pixel indices (row of the pixel x d* matrices), best first.
+    """
+    nh = H[:, groups == group].sum(axis=1)
+    order = np.lexsort((-nh, -scores[:, group]))
+    return order[:n]
+
+
+# ======================================================================
+#                      INTERACTIVE WIDGETS (notebooks)
+# ======================================================================
+
+class RingSelector:
+    """
+    Interactive ring selection for a list of phases (ipywidgets + matplotlib).
+
+    One tab per phase lists its strongest rings (hkl, d*, d, multiplicity, I)
+    with a checkbox each, bound to cs.rings['active']. Below, the d* histogram
+    of the data shows a band of +-ds_tol around each active ring, coloured by
+    phase; where bands of two phases overlap, the overlap is filled in grey.
+    The figure is redrawn on every change. Needs %matplotlib ipympl.
+
+    Parameters
+    ----------
+    phases : list of crystal_structure.CS
+        With a ring table (CS.compute_rings).
+    ds, y : ndarray
+        Data d* histogram (bin centres, values), e.g. dstar_pattern(cf).
+    ds_tol : float
+        d* tolerance (band half-width).
+    nshow : int
+        Rings listed per phase (strongest first).
+    colors : list, optional
+        One colour per phase (default: cs.color if set, else tab10).
+    log : bool
+        Log scale for the histogram.
+    """
+
+    def __init__(self, phases, ds, y, ds_tol=0.0013, nshow=40, colors=None, log=True):
+        import ipywidgets as w
+        import matplotlib.pyplot as plt
+        self.phases, self.ds, self.y, self.ds_tol, self.log = list(phases), ds, y, ds_tol, log
+        tab10 = plt.cm.tab10.colors
+        self.colors = colors or [getattr(p, 'color', None) or tab10[i % 10] for i, p in enumerate(self.phases)]
+        self.boxes = []
+        tabs = []
+        for i, p in enumerate(self.phases):
+            r = p.rings
+            order = np.argsort(r['rank'])[:nshow]
+            boxes = []
+            for j in order:
+                desc = (f"{r['hkl'][j]:<14} d*={r['ds'][j]:.4f}  d={r['d'][j]:.4f}  "
+                        f"m={int(r['mult'][j]):<3} I={r['I'][j]:.3f}")
+                cb = w.Checkbox(value=bool(r['active'][j]), description=desc, indent=False,
+                                layout=w.Layout(width='auto'), style={'description_width': 'initial'})
+                cb.observe(self._make_cb(i, j), names='value')
+                boxes.append(cb)
+            self.boxes.append((order, boxes))
+            topn = w.BoundedIntText(value=min(10, len(order)), min=0, max=len(r['ds']), description='top N',
+                                    layout=w.Layout(width='150px'))
+            b_top = w.Button(description='keep top N')
+            b_all = w.Button(description='all')
+            b_none = w.Button(description='none')
+            b_top.on_click(lambda _, i=i, t=topn: self._set(i, top=t.value))
+            b_all.on_click(lambda _, i=i: self._set(i, value=True))
+            b_none.on_click(lambda _, i=i: self._set(i, value=False))
+            lst = w.VBox(boxes, layout=w.Layout(max_height='300px', overflow='auto'))
+            tabs.append(w.VBox([w.HBox([topn, b_top, b_all, b_none]), lst]))
+        self.tab = w.Tab(children=tabs)
+        for i, p in enumerate(self.phases):
+            self.tab.set_title(i, p.name)
+        self.fig, self.ax = plt.subplots(figsize=(10, 4), layout='constrained')
+        self._busy = False
+        self.draw()
+        self.widget = w.VBox([self.tab])
+
+    def _make_cb(self, i, j):
+        def cb(change):
+            self.phases[i].rings['active'][j] = change['new']
+            if not self._busy:
+                self.draw()
+        return cb
+
+    def _set(self, i, value=None, top=None):
+        r = self.phases[i].rings
+        if top is not None:
+            r['active'][:] = r['rank'] < top
+        else:
+            r['active'][:] = value
+        self._busy = True
+        order, boxes = self.boxes[i]
+        for j, cb in zip(order, boxes):
+            cb.value = bool(r['active'][j])
+        self._busy = False
+        self.draw()
+
+    def bands(self, i):
+        """(lo, hi) d* intervals of the active rings of phase i."""
+        d = self.phases[i].active_ds()
+        return np.stack([d - self.ds_tol, d + self.ds_tol], axis=1) if len(d) else np.zeros((0, 2))
+
+    def overlaps(self):
+        """d* intervals where active rings of two different phases overlap."""
+        out = []
+        b = [self.bands(i) for i in range(len(self.phases))]
+        for i in range(len(b)):
+            for k in range(i + 1, len(b)):
+                for lo1, hi1 in b[i]:
+                    m = (b[k][:, 0] < hi1) & (b[k][:, 1] > lo1)
+                    for lo2, hi2 in b[k][m]:
+                        out.append((max(lo1, lo2), min(hi1, hi2)))
+        return out
+
+    def draw(self):
+        ax = self.ax
+        xl = ax.get_xlim() if ax.lines else None
+        ax.clear()
+        ax.plot(self.ds, self.y, 'k-', lw=0.6)
+        for i, p in enumerate(self.phases):
+            for lo, hi in self.bands(i):
+                ax.axvspan(lo, hi, color=self.colors[i], alpha=0.35, lw=0)
+            ax.plot([], [], color=self.colors[i], lw=6, alpha=0.5,
+                    label=f'{p.name} ({int(p.rings["active"].sum())} rings)')
+        ov = self.overlaps()
+        for lo, hi in ov:
+            ax.axvspan(lo, hi, facecolor='0.3', alpha=0.6, lw=0)
+        if ov:
+            ax.plot([], [], color='0.3', lw=6, alpha=0.6, label=f'overlap ({len(ov)})')
+        if self.log:
+            ax.set_yscale('log')
+        ax.set_xlabel('d* (1/Angstrom)')
+        ax.set_ylabel('Lorentz-corrected intensity')
+        ax.legend(loc='upper right', fontsize=8)
+        if xl is not None:
+            ax.set_xlim(xl)
+        self.fig.canvas.draw_idle()
+
+    def _ipython_display_(self):
+        from IPython.display import display
+        display(self.widget)
+        display(self.fig.canvas if hasattr(self.fig.canvas, '_repr_mimebundle_') else self.fig)
