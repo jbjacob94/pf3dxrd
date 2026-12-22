@@ -12,6 +12,12 @@ tagged `v0.1.0`, `v0.2.0`, ...
   attributes) to place the map in sample coordinates; maps reshaped (ny, nx)
   so non-square grids work; old maps with phase_id / grain_id columns load as
   phase_ids / grain_ids.
+- pixelmap plots: imshow (same orientation, x right / y up; maps rasterized in
+  svg), origin on the rotation axis (y0); scalebar=True: scale bar + x / y
+  labels, scalebar=False: axes with ticks in um; one shared drawing helper for
+  plot, plot_strain_stress, plot_ipf_orientation and add_grain_boundaries;
+  categorical phase_ids colours (cs.color, else tab10, or a custom cmap); new
+  plot_maps for several columns or phases in one figure.
 
 ## [v0.1.0] - 2026-12-21
 
