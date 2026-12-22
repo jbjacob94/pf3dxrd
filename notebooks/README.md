@@ -5,7 +5,7 @@ Notebooks `fp0` to `fp5` process a scanning-3DXRD (s3DXRD) dataset by the Friede
 ## Overview
 
 ```
-fp0  segment ──► fp0b fit geometry ──► fp1 / fp1b pair ──► fp2 phase map ──► fp3 / fp3b index ──► fp4 grains ──► fp5 strain / stress
+fp0  segment ──► fp0b fit geometry ──► fp1 / fp1b pair ──► fp2a phase id ──► fp2 phase map ──► fp3 / fp3b index ──► fp4 grains ──► fp5 strain / stress
 ```
 
 | Step | Reads | Writes |
@@ -13,6 +13,7 @@ fp0  segment ──► fp0b fit geometry ──► fp1 / fp1b pair ──► fp2
 | fp0 segment | raw scans | dataset `<dsname>_dataset.h5`, sparse frames, `<dsname>_peaks_2d.h5`, `<dsname>_peaks_4d.h5`, peaks table |
 | fp0b fit geometry | dataset, 4D peaks | `ds.y0`, `geometry_fpairs.par`, `pars.json`, `ds.parfile` (saved in the dataset) |
 | fp1 / fp1b pair | `<dsname>_peaks_2d.h5` | pair columns `*_pair_id`, `quadruplet_id` in `<dsname>_peaks_2d.h5` |
+| fp2a phase identification | peakfile, cif files (optional) | `<dsname>_phase_id.h5`: sample mask, ring groups and maps, candidate phases with their ring selections |
 | fp2 phase map | peakfile, cif files | `phase_ids` in the peakfile, pixel map `<dsname>_xmap.h5` |
 | fp3 / fp3b index | peakfile, pixel map | UBI, unit cell and indexing metrics in the pixel map, `indexing_options_<phase>.json` |
 | fp4 grains | peakfile, pixel map | `grain_id` in the peakfile, grains and misorientation in the pixel map, `.ctf`, TensorMap |
@@ -83,6 +84,19 @@ Quadruplets are off by default in fp1 (`find_quadruplets`).
 `filter_peaks` (off by default) removes the weak, small and high-d* peaks (detector corners) before pairing, and the unpaired peaks after it. The paired peaks then go to `_peaks_2d_paired.h5`.
 
 **fp1b** (`fp1b_match_friedel_pairs_batch`) runs `ImageD11.match_fpairs_s3dxrd` on a list of datasets, with the same defaults as fp1 and the SLURM options (`memory_profile` records the memory used at each step). Output: the pair columns in `<dsname>_peaks_2d.h5`, plus a `friedel_pairs/` folder (log, plots, SLURM files) next to each dataset.
+
+## fp2a phase identification
+
+Finds out which phases are in the sample before phase mapping, with or without a list of candidate phases. Interactive: ring table, mask drawing and number of groups use ipywidgets (`%matplotlib ipympl`); with `interactive = False` the parameter values are used as they are (papermill).
+
+- **Sample mask.** Automatic (`phase_identification.sample_mask`: smoothed log image of the located intensity, Otsu threshold, largest region, convex hull, eroded by `mask_erode`), or drawn by hand with `draw_mask = True` (ImageD11 `InteractiveMask`). Only the peaks in the mask are used.
+- **d\* histogram** of the whole sample, Lorentz-corrected (`utils.lorentz_intensity`).
+- **Ring table and selection.** For each candidate phase, `CS.compute_rings` lists the rings (hkl family, d\*, multiplicity, |F|^2, I = m |F|^2) and the `top_rings` strongest are active. `RingSelector` shows one tab per phase with a checkbox per ring and the d\* histogram with a band of +-`ds_tol` per active ring, coloured by phase, overlaps in grey. The selection is saved with the phase.
+- **Le Bail check** (`do_pawley`, needs rietx and Python >= 3.11): Pawley fit of the two-theta pattern with the candidate phases. Only peak positions matter (spot intensities are not powder-like): misfit regions and unmatched peaks in the report point to a missing phase.
+- **Number of phases without a phase list.** Rings are picked from the data (`data_rings`, 99th percentile over pixels, so rings of minor phases are kept). A pixel sees a ring when the ring stands out in it (`ring_hits`, `strong`). Rings of one phase appear together in the same pixels, whatever the grain orientation, so grouping the rings by co-occurrence (`ring_cooccurrence`, `group_rings`) gives one ring list per phase. The largest eigenvalue jump gives the number of major phases; minor phases show up at larger group counts as small groups (`k_scan`). Clustering the pixels directly gives grains, not phases.
+- **Maps and matching.** Each pixel is scored by the fraction of each group's rings it sees (first-guess map, with a slider on the number of groups). `match_ring_groups` gives the fraction of each group's rings explained by each candidate phase; a group with no match is a candidate unknown phase, and the summed pattern of its best pixels (`best_pixels`) is the input for indexing.
+
+Output (`save = True`): `<dsname>_phase_id.h5` in the analysis folder, with `sample_mask`, `ring_groups/` (ring d\*, groups, eigenvalues, scores and labels maps, best pixels and their patterns, match table) and `phases/<name>/rings` (full ring table with the active flags, for the phase mapping step).
 
 ## fp2 phase mapping
 

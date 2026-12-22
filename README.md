@@ -74,6 +74,7 @@ The notebooks in `notebooks/` run the pipeline. [notebooks/README.md](notebooks/
 | fp0 | segment the peaks, create the dataset |
 | fp0b | fit y0 and the detector geometry from Friedel pairs (saved in the dataset) |
 | fp1 / fp1b | match Friedel pairs (fp1b: one SLURM job per dataset) |
+| fp2a | phase identification: d* histogram, Le Bail check, number of phases and their rings |
 | fp2 | phase map |
 | fp3 / fp3b | pixel-by-pixel indexing (fp3b: SLURM) |
 | fp4 | grains, misorientation, KAM |
