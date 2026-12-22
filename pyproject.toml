@@ -35,6 +35,11 @@ dependencies = [
 
 [project.optional-dependencies]
 # extra packages used by the notebooks only
+# phase identification (phase_identification.py, fp2a): Le Bail / Pawley fits and pixel clustering
+phase_identification = [
+  "rietx; python_version >= '3.11'",
+  "scikit-learn",
+]
 notebooks = [
   "jupyterlab",
   "ipywidgets",
