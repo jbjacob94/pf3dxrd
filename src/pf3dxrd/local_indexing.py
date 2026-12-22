@@ -1015,10 +1015,6 @@ def main():
     print('load data...\n')
     xmap, cf, cs = load_data(args.dsfile, args.pname, args.parfile, args.pksfile, args.xmapfile)
  
-    if 'norm_intensity' not in cf.titles:
-        lf = ImageD11.refinegrains.lf(cf.tth, cf.eta)  # lorentz factor for intensity scaling
-        cf.addcolumn(cf.sum_intensity * lf, 'norm_intensity')
- 
     # --- Initialize options
     if args.indexing_pars and os.path.exists(args.indexing_pars):
         print('loading options from {}'.format(os.path.basename(args.indexing_pars)))
@@ -1035,10 +1031,11 @@ def main():
     # --- Prepare data for indexing
     print('\n=============================')
     print('prepare g-vectors for indexing...')
-    titles = 'gx gy gz xyi norm_intensity'.split()
-    gv_to_index = ImageD11.columnfile.colfile_from_dict(
-        {name: cf.getcolumn(name) for name in titles}
-    )
+    # g-vector table for indexing; norm_intensity (Lorentz-corrected) exists only in this table, not in the peakfile
+    titles = 'gx gy gz xyi'.split()
+    gvd = {name: cf.getcolumn(name) for name in titles}
+    gvd['norm_intensity'] = utils.lorentz_intensity(cf)
+    gv_to_index = ImageD11.columnfile.colfile_from_dict(gvd)
     if not gv_to_index.sortedby == 'xyi':
         print('sorting peakfile by xyi? may take some time...')
         gv_to_index.sortby('xyi')

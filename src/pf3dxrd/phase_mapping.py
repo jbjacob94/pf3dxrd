@@ -16,7 +16,7 @@ from concurrent.futures import ProcessPoolExecutor
 import multiprocessing
 import numpy as np, pylab as pl
 
-import ImageD11.refinegrains, ImageD11.columnfile, ImageD11.parameters
+import ImageD11.columnfile, ImageD11.parameters
 from pf3dxrd import utils, peak_mapping
 
 
@@ -117,8 +117,8 @@ class PhaseMapper:
         """
         Check and prepare the peakfile.
 
-        Requires sx, sy. Adds pixel labels (xi, yi, xyi) and norm_intensity
-        (Lorentz-corrected intensity) if missing.
+        Requires sx, sy. Adds pixel labels (xi, yi, xyi) if missing. The
+        Lorentz-corrected intensity is computed when needed (utils.lorentz_intensity).
         """
         
         cf = self.peakfile
@@ -132,10 +132,6 @@ class PhaseMapper:
         #print('sorting by two-theta...')
         #cf.sortby('tth')
         #self.sortkey = 'tth'
-        if 'norm_intensity' not in cf.titles:
-            print('rescaling intensity...')  
-            lf = ImageD11.refinegrains.lf(cf.tth, cf.eta)  # lorentz factor for intensity scaling
-            cf.addcolumn(cf.sum_intensity * lf, 'norm_intensity')
        
     
         
@@ -441,10 +437,11 @@ class PhaseMapper:
         print('====================')
         print('fraction of total intensity in masks \n----------')
     
-        sumItot = np.sum(self.peakfile.norm_intensity)
+        ints = utils.lorentz_intensity(self.peakfile)
+        sumItot = np.sum(ints)
         for t in titles:
             mask = self.peakfile.getcolumn(t)
-            Ints_frac = np.sum(self.peakfile.norm_intensity[mask]) / sumItot
+            Ints_frac = np.sum(ints[mask]) / sumItot
             print(f'{t}: {Ints_frac:.4f}')  # prop of peaks assigned to this phase
             stats_dict[t].append(Ints_frac)
                            
@@ -471,7 +468,8 @@ class PhaseMapper:
         print('====================')
         print('fraction of total intensity \n----------')
     
-        sumItot = np.sum(self.peakfile.norm_intensity)
+        ints = utils.lorentz_intensity(self.peakfile)
+        sumItot = np.sum(ints)
         for t in titles:
             if t == 'assigned':
                 m = self.peakfile.phase_ids != -1
@@ -479,7 +477,7 @@ class PhaseMapper:
                 pid = self.phases.pids[self.phases.pnames.index(t)]
                 m = self.peakfile.phase_ids == pid
                 
-            Ints_frac = np.sum(self.peakfile.norm_intensity[m]) / sumItot
+            Ints_frac = np.sum(ints[m]) / sumItot
             print(f'{t}: {Ints_frac:.4f}')  # prop of peaks assigned to this phase
             stats_dict[t].append(Ints_frac)
                            
@@ -707,11 +705,12 @@ def _best_phase_match_worker(px):
         return default_output
 
     # --- Compute intensities ---
-    sum_I_ki = np.array([np.sum(cf.getcolumn(p)[s] * cf.norm_intensity[s]) for p in pnames])
+    ints = utils.lorentz_intensity(cf, s)
+    sum_I_ki = np.array([np.sum(cf.getcolumn(p)[s] * ints) for p in pnames])
     sum_I_ki_no_overlap = np.array([
-        np.sum(cf.getcolumn(p)[s] * np.invert(cf.overlap[s]) * cf.norm_intensity[s]) for p in pnames
+        np.sum(cf.getcolumn(p)[s] * np.invert(cf.overlap[s]) * ints) for p in pnames
     ])
-    sum_I_px = np.sum(cf.norm_intensity[s])
+    sum_I_px = np.sum(ints)
 
      # --- completeness and uniqueness scores ---
     with np.errstate(divide='ignore', invalid='ignore'):

@@ -15,7 +15,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 
 import matplotlib.pyplot as plt
 
-from pf3dxrd import peak_mapping
+from pf3dxrd import peak_mapping, utils
 
 
 
@@ -294,6 +294,13 @@ def score_and_refine(ubi, gvecs, intensities, cs=None, hkl_tol=0.1,
 ####################################################
 # ---- module-level worker state ----
 _worker_cf  = None
+
+
+def _intensity(cf, rows):
+    """Lorentz-corrected intensity of rows (utils.lorentz_intensity); sum_intensity if cf has no tth / eta."""
+    if 'tth' in cf.titles and 'eta' in cf.titles:
+        return utils.lorentz_intensity(cf, rows)
+    return cf.sum_intensity[rows]
 _worker_cs  = None
 _worker_kw  = None   # score_and_refine kwargs (hkl_tol, mergeHKL, useInts)
 _worker_xyi = None   # cf.xyi as int, converted once per worker
@@ -333,8 +340,7 @@ def _refine_one_pixel(args):
     gv   = np.array((_worker_cf.gx[s],
                      _worker_cf.gy[s],
                      _worker_cf.gz[s])).T.copy()
-    ints = _worker_cf.norm_intensity[s] if 'norm_intensity' in _worker_cf.titles \
-           else _worker_cf.sum_intensity[s]
+    ints = _intensity(_worker_cf, s)
 
     res = score_and_refine(ubi, gv, ints, cs=_worker_cs, **_worker_kw)
     return px, *res[:-1]   # drop 'success', keep ubi,nindx,drlv2,compl,I_indexed,I_correl
@@ -357,8 +363,7 @@ def _refine_one_grain(g, debug=False):
                           _worker_cf.gy[g.pksindx],
                           _worker_cf.gz[g.pksindx]]).copy()
     
-    ints = _worker_cf.norm_intensity[g.pksindx] if 'norm_intensity' in _worker_cf.titles \
-           else _worker_cf.sum_intensity[g.pksindx]
+    ints = _intensity(_worker_cf, g.pksindx)
 
     res = score_and_refine(g.ubi, gv, ints, cs=_worker_cs, **_worker_kw)
 
@@ -379,8 +384,8 @@ def refine_px_ubis(cf, pxlist, UBIs, ncpu=1, chunksize=50, hkl_tol=0.05,
     Parameters
     ----------
     cf : ImageD11.columnfile.columnfile
-        Peakfile sorted by xyi, with gx, gy, gz and norm_intensity or
-        sum_intensity.
+        Peakfile sorted by xyi, with gx, gy, gz, sum_intensity and
+        (for the Lorentz correction) tth, eta.
     pxlist : list of int
         xyi index of the pixels.
     UBIs : list of (3, 3) arrays
@@ -446,8 +451,8 @@ def refine_grains_ubis(cf, glist, ncpu=1, chunksize=10, hkl_tol=0.3, cs=None, us
     Parameters
     ----------
     cf : ImageD11.columnfile.columnfile
-        Peakfile sorted by xyi, with gx, gy, gz and norm_intensity or
-        sum_intensity.
+        Peakfile sorted by xyi, with gx, gy, gz, sum_intensity and
+        (for the Lorentz correction) tth, eta.
     glist : list of ImageD11.grain.grain
         Grains with ubi and pksindx (see peak_mapping.map_grains_to_cf).
     ncpu : int
