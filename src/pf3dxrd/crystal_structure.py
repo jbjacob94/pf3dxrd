@@ -7,6 +7,7 @@ diffraction peaks and elastic constants used by the rest of pf3dxrd.
 """
 
 import os
+import warnings
 import numpy as np, pylab as pl
 import scipy.spatial, scipy.signal
 import copy
@@ -17,6 +18,8 @@ import Dans_Diffraction as dif
 from orix import plot as opl, crystal_map as ocm, vector as ovec
 from ImageD11 import stress
 import ImageD11.unitcell
+import gemmi
+import spglib
 
 
 
@@ -76,7 +79,19 @@ class CS:
         return copy.deepcopy(self)
 
     def to_ImageD11_unitcell(self):
-        """Return an ImageD11.unitcell.unitcell built from the cell and space group number."""
+        """
+        Return an ImageD11.unitcell.unitcell for this phase.
+
+        Built from the space group number, so that ImageD11 applies the
+        space-group absences. When the cif is in a non-standard setting (e.g. C-1,
+        a centred cell of space group 2), the number alone gives the absences of
+        the standard setting; the lattice letter is used instead, with a warning.
+        """
+        sym = getattr(self, 'symmetry', None)
+        if sym is not None and not sym['standard_setting']:
+            warnings.warn(f"{self.name}: non-standard setting, ImageD11 unit cell built with lattice "
+                          f"letter {sym['centring']!r} (centring absences only)")
+            return ImageD11.unitcell.unitcell(self.cell, sym['centring'], name=self.name)
         return ImageD11.unitcell.unitcell(self.cell, self.spg_no, name=self.name)
     
     
@@ -204,10 +219,16 @@ class CS:
         self.spg = self.str_dans.Symmetry.spacegroup_name().split(' ')[0]
         try:
             self.spg_no = int(self.str_dans.Symmetry.spacegroup_number)
-        except:
-            print('No space group number in cif file')
-    
+        except (TypeError, ValueError):
+            self.spg_no = None
+
         self.lattice_type = self.str_dans.Symmetry.spacegroup_name()[0]
+
+        # space group from the symmetry operators (spglib); warn if the cif header disagrees
+        self.symmetry = check_cif_symmetry(self.cif_path, warn=True)
+        if self.spg_no != self.symmetry['number']:
+            self.spg_no = self.symmetry['number']   # missing or inconsistent number: the operators win (warned above)
+        self.lattice_type = self.symmetry['centring']
         cell = self.str_dans.Cell
         self.cell = np.array([cell.a, cell.b, cell.c, cell.alpha, cell.beta, cell.gamma])
         self.orix_phase = ocm.Phase(name=self.name, space_group=self.spg_no, structure=self.str_diffpy, color=self.color)  
@@ -343,6 +364,180 @@ class CS:
            
         
         
+    # RING TABLE
+    ##############
+
+    def compute_rings(self, dsmax, dsmin=0., wl=None):
+        """
+        Table of the diffraction rings of the phase, up to d* = dsmax.
+
+        One row per distinct d-spacing, from the reflection list and the structure
+        factors of Dans_Diffraction (no simulated profile). Space-group absences
+        have |F|^2 = 0 and are left out. Sets `self.rings`, a dict of arrays:
+
+        - ds, d : d* (1/Angstrom) and d (Angstrom)
+        - mult : number of hkl on the ring (h and -h counted)
+        - F2 : |F|^2 of one reflection (mean over the ring)
+        - I : expected ring intensity mult x |F|^2, normalised to 1 for the strongest ring.
+          Lorentz-corrected 3DXRD intensities (utils.lorentz_intensity) scale with it
+          (no powder 1/Q^2 factor, no polarisation).
+        - hkl : one label per family of equivalent reflections on the ring, e.g. '1 0 1'
+          or '3 3 3; 5 1 1' (accidental overlap)
+        - rank : rank by decreasing I (0 = strongest)
+        - active : bool, ring used in the phase masks (see select_rings). All True.
+
+        Parameters
+        ----------
+        dsmax : float
+            Maximum d* (1/Angstrom).
+        dsmin : float
+            Minimum d*.
+        wl : float, optional
+            X-ray wavelength (Angstrom) for the atomic form factors. Default 0.3.
+        """
+        wl = 0.3 if wl is None else wl
+        x = self.str_dans
+        x.Scatter.setup_scatter(scattering_type='x-ray', energy_kev=X_ray_energy(wl), output=False)
+        hkl = x.Cell.all_hkl(maxq=2 * np.pi * dsmax)
+        hkl = hkl[np.abs(hkl).sum(axis=1) > 0].astype(int)
+        ds = x.Cell.Qmag(hkl) / (2 * np.pi)
+        sel = (ds <= dsmax) & (ds >= dsmin)
+        hkl, ds = hkl[sel], ds[sel]
+        F2 = x.Scatter.intensity(hkl, 'xray')
+        sel = F2 > 1e-6 * F2.max()       # absences
+        hkl, ds, F2 = hkl[sel], ds[sel], F2[sel]
+        o = np.argsort(ds)
+        hkl, ds, F2 = hkl[o], ds[o], F2[o]
+
+        # rings: equal d* (symmetry equivalents and accidental overlaps)
+        edges = np.r_[0, np.nonzero(np.diff(ds) > 1e-6 * ds[1:])[0] + 1, len(ds)]
+        asu = _ReflectionFamilies(self.symmetry['ops'] if hasattr(self, 'symmetry') else None)
+        cols = {k: [] for k in ['ds', 'mult', 'F2', 'I', 'hkl']}
+        for a, b in zip(edges[:-1], edges[1:]):
+            cols['ds'].append(ds[a:b].mean())
+            cols['mult'].append(b - a)
+            cols['F2'].append(F2[a:b].mean())
+            cols['I'].append(F2[a:b].sum())
+            cols['hkl'].append(asu.labels(hkl[a:b]))
+        rings = {k: np.array(v) for k, v in cols.items()}
+        rings['I'] = rings['I'] / rings['I'].max()
+        rings['d'] = 1 / rings['ds']
+        rings['rank'] = np.argsort(np.argsort(-rings['I']))
+        rings['active'] = np.ones(len(rings['ds']), dtype=bool)
+        self.rings = rings
+        self.rings_dsmax = dsmax
+        return rings
+
+
+    def select_rings(self, top=None, Imin=None, dsmin=None, dsmax=None, hkl=None, rows=None,
+                     active=True, reset=False):
+        """
+        Set rings active (used in the phase masks) or inactive.
+
+        The criteria given are combined (AND); rings that match get `active`,
+        the others keep their state, unless reset=True (all set to `not active`
+        first).
+
+        Parameters
+        ----------
+        top : int, optional
+            The `top` strongest rings (by I).
+        Imin : float, optional
+            Rings with I >= Imin.
+        dsmin, dsmax : float, optional
+            d* range.
+        hkl : list, optional
+            Rings holding one of these reflections, e.g. [(1, 0, 1), '2 0 3'].
+            Any member of a family can be given.
+        rows : list of int, optional
+            Row numbers in self.rings (as shown by show_rings).
+        active : bool
+            State given to the matching rings.
+        reset : bool
+            Set all rings to `not active` first.
+        """
+        r = self.rings
+        m = np.ones(len(r['ds']), dtype=bool)
+        if top is not None:
+            m &= r['rank'] < top
+        if Imin is not None:
+            m &= r['I'] >= Imin
+        if dsmin is not None:
+            m &= r['ds'] >= dsmin
+        if dsmax is not None:
+            m &= r['ds'] <= dsmax
+        if rows is not None:
+            mr = np.zeros_like(m)
+            mr[np.asarray(rows, dtype=int)] = True
+            m &= mr
+        if hkl is not None:
+            asu = _ReflectionFamilies(self.symmetry['ops'] if hasattr(self, 'symmetry') else None)
+            wanted = set(asu.labels(np.array([_parse_hkl(h) for h in hkl])).split('; '))
+            m &= np.array([bool(wanted & set(lab.split('; '))) for lab in r['hkl']])
+        if reset:
+            r['active'][:] = not active
+        r['active'][m] = active
+        return np.count_nonzero(r['active'])
+
+
+    def active_ds(self):
+        """d* of the active rings."""
+        return self.rings['ds'][self.rings['active']]
+
+
+    def show_rings(self, n=None, active_only=False, sort='ds', wl=None):
+        """
+        Print the ring table.
+
+        Parameters
+        ----------
+        n : int, optional
+            Number of rows printed (default all).
+        active_only : bool
+            Only the active rings.
+        sort : {'ds', 'I'}
+            Row order: by d* or by decreasing intensity.
+        wl : float, optional
+            Wavelength (Angstrom): adds a two-theta column.
+        """
+        r = self.rings
+        idx = np.argsort(-r['I']) if sort == 'I' else np.arange(len(r['ds']))
+        if active_only:
+            idx = idx[r['active'][idx]]
+        if n is not None:
+            idx = idx[:n]
+        head = f"{'row':>4} {'on':>2} {'d*':>8} {'d':>7}" + (f" {'2th':>7}" if wl else '') + \
+               f" {'mult':>4} {'I':>7} {'rank':>4}  hkl"
+        lines = [f'{self.name}: {np.count_nonzero(r["active"])} of {len(r["ds"])} rings active', head]
+        for i in idx:
+            tth = f" {np.degrees(2 * np.arcsin(r['ds'][i] * wl / 2)):7.3f}" if wl else ''
+            lines.append(f"{i:4d} {'x' if r['active'][i] else '.':>2} {r['ds'][i]:8.5f} {r['d'][i]:7.4f}{tth}"
+                         f" {r['mult'][i]:4d} {r['I'][i]:7.4f} {r['rank'][i]:4d}  {r['hkl'][i]}")
+        print('\n'.join(lines))
+
+
+    def rings_to_hdf(self, group):
+        """Write the ring table (and dsmax) to an h5py group."""
+        for k, v in self.rings.items():
+            if k in group:
+                del group[k]
+            if k == 'hkl':
+                group.create_dataset(k, data=np.array(v, dtype=object), dtype=h5string())
+            else:
+                group.create_dataset(k, data=v)
+        group.attrs['dsmax'] = self.rings_dsmax
+
+
+    def rings_from_hdf(self, group):
+        """Read the ring table written by rings_to_hdf."""
+        r = {k: group[k][()] for k in group}
+        r['hkl'] = np.array([h.decode() if isinstance(h, bytes) else h for h in r['hkl']])
+        r['active'] = r['active'].astype(bool)
+        self.rings = r
+        self.rings_dsmax = float(group.attrs['dsmax'])
+        return r
+
+
 # UTILS
 ###########################
 
@@ -430,3 +625,121 @@ def X_ray_energy(wl):
     return E_kev
 
 
+# SYMMETRY CHECKS
+###########################
+
+def _parse_hkl(h):
+    """(h, k, l) from a tuple or a string such as '1 0 -1'."""
+    if isinstance(h, str):
+        h = h.replace(',', ' ').split()
+    return [int(v) for v in h]
+
+
+def h5string():
+    """h5py variable-length string dtype."""
+    import h5py
+    return h5py.string_dtype()
+
+
+class _ReflectionFamilies:
+    """Labels of families of equivalent reflections (point group of the operators + Friedel)."""
+    def __init__(self, ops=None):
+        rots = [np.array(gemmi.Op(o).rot) // gemmi.Op.DEN for o in ops] if ops else [np.eye(3, dtype=int)]
+        rots = {tuple(r.ravel()) for r in rots} | {tuple((-r).ravel()) for r in rots}   # Friedel
+        self.rots = np.array([np.array(r).reshape(3, 3) for r in rots])
+
+    def label(self, h):
+        """Representative of the family of h: the largest equivalent (h, k, l) in lexical order."""
+        eq = np.einsum('i,nij->nj', np.asarray(h, dtype=int), self.rots)   # h' = h R
+        return tuple(int(v) for v in max(map(tuple, eq)))
+
+    def labels(self, hkl):
+        """'h k l' of each distinct family in the array hkl, joined by '; '."""
+        fams = {self.label(h) for h in np.atleast_2d(hkl)}
+        return '; '.join(' '.join(str(v) for v in f) for f in sorted(fams, reverse=True))
+
+
+def check_cif_symmetry(cif_path, warn=True, symprec=1e-3):
+    """
+    Compare the space group written in a cif file with that of its symmetry operators.
+
+    Parameters
+    ----------
+    cif_path : str
+    warn : bool
+        Warn when the number is missing or does not match the operators, or when
+        the setting is not standard.
+    symprec : float
+        spglib tolerance.
+
+    Returns
+    -------
+    dict
+        ops (list of 'x,y,z' strings), number and symbol (from the operators, spglib),
+        cif_number, cif_hm (from the cif header), consistent (bool),
+        standard_setting (operators give the absences of the standard setting of that
+        number, which ImageD11 / xfab assume), centring (lattice letter of the operators).
+    """
+    b = gemmi.cif.read(cif_path).sole_block()
+    ops = (b.find_values('_space_group_symop_operation_xyz')
+           or b.find_values('_symmetry_equiv_pos_as_xyz'))
+    ops = [gemmi.cif.as_string(o) for o in ops]
+    hm = b.find_value('_space_group_name_H-M_alt') or b.find_value('_symmetry_space_group_name_H-M')
+    hm = gemmi.cif.as_string(hm) if hm else None
+    num = b.find_value('_space_group_IT_number') or b.find_value('_symmetry_Int_Tables_number')
+    num = int(gemmi.cif.as_number(num)) if num and not gemmi.cif.is_null(num) else None
+    name = os.path.basename(cif_path)
+    if not ops:
+        if warn:
+            warnings.warn(f'{name}: no symmetry operators; space group from the header only ({hm}, {num})')
+        return dict(ops=[], number=num, symbol=hm, cif_number=num, cif_hm=hm, consistent=True,
+                    standard_setting=True, centring=(hm or 'P').strip()[0])
+
+    keys = ['_cell_length_a', '_cell_length_b', '_cell_length_c',
+            '_cell_angle_alpha', '_cell_angle_beta', '_cell_angle_gamma']
+    cell = [gemmi.cif.as_number(b.find_value(k)) for k in keys]
+    gops = [gemmi.Op(o) for o in ops]
+    rot = np.array([np.array(o.rot) // gemmi.Op.DEN for o in gops], dtype='intc')
+    tr = np.array([np.array(o.tran) / gemmi.Op.DEN for o in gops])
+    lattice = np.array(gemmi.UnitCell(*cell).orth.mat).T
+    with warnings.catch_warnings():
+        warnings.filterwarnings('ignore', message='Set OLD_ERROR_HANDLING')
+        t = spglib.get_spacegroup_type_from_symmetry(rot, tr, lattice, symprec=symprec)
+    if t is None:
+        raise ValueError(f'{name}: the symmetry operators do not form a space group')
+
+    given = gemmi.GroupOps(gops)
+    std = gemmi.find_spacegroup_by_number(t.number).operations()
+    r = range(-6, 7)
+    same_absences = all(given.is_systematically_absent([h, k, l]) == std.is_systematically_absent([h, k, l])
+                        for h in r for k in r for l in r)
+    res = dict(ops=ops, number=t.number, symbol=t.international, cif_number=num, cif_hm=hm,
+               consistent=(num == t.number), standard_setting=same_absences, centring=_centring(gops))
+    if warn:
+        if num is None:
+            warnings.warn(f'{name}: no space group number in the cif; {t.number} ({t.international}) '
+                          f'from its {len(ops)} symmetry operators.')
+        elif num != t.number:
+            warnings.warn(f'{name}: the cif says {hm!r} / {num}, but its {len(ops)} symmetry operators give '
+                          f'{t.number} ({t.international}). Check the cif (header or operators), or use '
+                          f'another cif. pf3dxrd uses the operators.')
+        if not same_absences:
+            warnings.warn(f'{name}: non-standard setting ({res["centring"]}-centred cell of {t.international}).')
+    return res
+
+
+def _centring(gops):
+    """Lattice letter from the pure translations among the operators."""
+    ident = gemmi.Op('x,y,z').rot
+    t = {tuple(np.array(o.tran) / gemmi.Op.DEN % 1) for o in gops if o.rot == ident}
+    t.discard((0.0, 0.0, 0.0))
+    letters = {(0.5, 0.5, 0.0): 'C', (0.0, 0.5, 0.5): 'A', (0.5, 0.0, 0.5): 'B', (0.5, 0.5, 0.5): 'I'}
+    if not t:
+        return 'P'
+    if len(t) == 1:
+        return letters.get(t.pop(), '?')
+    if len(t) == 3 and t <= set(letters) - {(0.5, 0.5, 0.5)}:
+        return 'F'
+    if len(t) == 2:
+        return 'R'
+    return '?'

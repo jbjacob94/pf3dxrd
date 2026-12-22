@@ -28,6 +28,8 @@ dependencies = [
   "xfab",
   "diffpy.structure",
   "Dans_Diffraction",
+  "gemmi",
+  "spglib",
   "interruptingcow",
 ]
 
