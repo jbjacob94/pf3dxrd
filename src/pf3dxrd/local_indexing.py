@@ -434,7 +434,7 @@ def load_data(dsfile, pname, parfile=None, pksfile=None, xmapfile=None):
 
     # guess other paths if not provided
     if any(p is None for p in [parfile, pksfile, xmapfile]):
-        par_g, pks_g, xmap_g = _guess_paths(dsfile)
+        par_g, xmap_g, pks_g = _guess_paths(dsfile)
         if parfile is None: parfile  = par_g
         if pksfile is None: pksfile  = pks_g
         if xmapfile is None: xmapfile = xmap_g
@@ -464,13 +464,14 @@ def _guess_paths(dsfile):
     pksfile = ds.col2dfile   # <dsname>_peaks_2d.h5, phase_ids added in fp2
     xmapfile = os.path.join(_basedir(dsfile),
                             _dsname(dsfile)+'_xmap.h5')
-
+    outpaths = []
     for p in [parfile, xmapfile, pksfile]:
         if not os.path.exists(p):
-            raise FileNotFoundError(
-                                    "file {} not found. check file path in dataset or pass it as argument in main() ".format(p)
-            )
-    return parfile, pksfile, xmapfile 
+            print("file {} not found. switch to user input file".format(p))
+            outpaths.append(None)
+        else:
+            outpaths.append(p)
+    return outpaths
 
 
 def _update_paths():
@@ -479,7 +480,7 @@ def _update_paths():
     
     dependent_paths = [args.parfile, args.pksfile, args.xmapfile]
     if any(p is None for p in dependent_paths):
-        par_g, pks_g, xmap_g = _guess_paths(args.dsfile)
+        par_g, xmap_g, pks_g  = _guess_paths(args.dsfile)
         if args.parfile is None: args.parfile  = par_g
         if args.pksfile is None: args.pksfile  = pks_g
         if args.xmapfile is None: args.xmapfile = xmap_g
@@ -1050,7 +1051,8 @@ def main():
     # --- Run parallel indexing
     results = run_indexing_parallel(argslist, gv_to_index, OPTS, args.parfile, cs)
     stats, fig = refine_ubi.compute_refinement_stats(results)
-    fname = args.xmapfile.replace('xmap.h5','indx_stats.svg')
+    savedir = os.path.dirname(os.path.abspath(args.xmapfile))
+    fname = args.xmapfile.replace('xmap','indx_stats').replace('.h5','.svg')     
     fig.savefig(fname)
  
     # --- Update maps and finalize
