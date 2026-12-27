@@ -1692,8 +1692,7 @@ class SampleMap:
         if save:
             self.saveplot(fig, f'{phase}_ipf_maps')
             if show_color_key:
-                fname = os.path.basename(self.h5name).replace('.h5', f'_{phase}_ipfkey.svg')
-                fig_key.savefig(fname)
+                self.saveplot(fig_key, f'{phase}_ipfkey')   # XMAP_PLOTS, next to the other plots
         if out:
             return fig
 
