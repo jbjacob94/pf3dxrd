@@ -1,0 +1,65 @@
+data_global
+_chemical_name_mineral 'Orthoclase'
+loop_
+_publ_author_name
+'Dal Negro A'
+'De Pieri R'
+'Quareni S'
+_journal_name_full 'Acta Crystallographica, Section B'
+_journal_volume 34
+_journal_year 1978
+_journal_page_first 2699
+_journal_page_last 2707
+_publ_section_title
+;
+The crystal structures of nine K feldspars from the Adamello
+Massif (Northern Italy)
+Note: Sample P2B
+;
+_database_code_amcsd 0020550
+_chemical_compound_source 'Adamello Massif, Northern Italy'
+_chemical_formula_sum '(K.94 Na.06) (Al1.01 Si2.99) O8'
+_cell_length_a 8.589
+_cell_length_b 13.013
+_cell_length_c 7.197
+_cell_angle_alpha 90
+_cell_angle_beta 116.02
+_cell_angle_gamma 90
+_cell_volume 722.866
+_exptl_crystal_density_diffrn      2.549
+_symmetry_space_group_name_H-M 'C 1 2/m 1'
+_symmetry_Int_Tables_number    12
+_space_group_name_Hall '-C 2y'
+# pf3dxrd note (2026-12-18): the AMCSD file 0020550 lists the C-1 refinement of
+# Dal Negro et al. (1978) (4 operators, 8 T and 8 O sites) but labels it 'C 1 -1 1' / 12.
+# Orthoclase is monoclinic C2/m. This file is the C2/m version: each pair of sites related
+# by the mirror (x,-y,z) is averaged (position and Al/Si occupancy; differences < 0.001),
+# OA1 is put on the 2-fold axis and K, OA2 on the mirror. Cell unchanged.
+# The original file is orthoclase_orig_C-1.cif.
+loop_
+_space_group_symop_operation_xyz
+'x,y,z'
+'-x,y,-z'
+'-x,-y,-z'
+'x,-y,z'
+'1/2+x,1/2+y,z'
+'1/2-x,1/2+y,-z'
+'1/2-x,1/2-y,-z'
+'1/2+x,1/2-y,z'
+loop_
+_atom_site_label
+_atom_site_fract_x
+_atom_site_fract_y
+_atom_site_fract_z
+_atom_site_occupancy
+K1   0.28500   0.00000   0.13780   0.94000
+Na1   0.28500   0.00000   0.13780   0.06000
+AlT1   0.00960   0.18495   0.22390   0.36000
+SiT1   0.00960   0.18495   0.22390   0.64000
+AlT2   0.70925   0.11785   0.34440   0.14500
+SiT2   0.70925   0.11785   0.34440   0.85500
+OA1   0.00000   0.14590   0.00000   1.00000
+OA2   0.63730   0.00000   0.28520   1.00000
+OB   0.82760   0.14685   0.22725   1.00000
+OC   0.03545   0.31115   0.25860   1.00000
+OD   0.18080   0.12610   0.40555   1.00000

@@ -1,0 +1,4 @@
+{
+  "geometry": {"file": "geometry_fpairs.par"},
+  "phases": {"quartz": {"file": "SI3.par"}}
+}

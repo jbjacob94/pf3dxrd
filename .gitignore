@@ -17,6 +17,7 @@ env/
 # Local data and results
 *.h5
 *.csv
+!tests/data/**/*.h5
 
 # Sandbox: local experiments, not tracked, except notebooks kept on purpose
 sandbox/*
