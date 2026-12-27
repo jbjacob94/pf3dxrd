@@ -38,6 +38,10 @@ phase_identification = [
   "rietx; python_version >= '3.11'",
   "scikit-learn",
 ]
+test = [
+  "pytest",
+  "scikit-learn",
+]
 notebooks = [
   "jupyterlab",
   "ipywidgets",
