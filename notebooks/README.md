@@ -16,8 +16,8 @@ fp0  segment ──► fp0b fit geometry ──► fp1 / fp1b pair ──► fp2
 | fp2a phase identification | peakfile, cif files (optional) | `<dsname>_phase_id.h5`: sample mask, ring groups and maps, candidate phases with their ring selections |
 | fp2 phase map | peakfile, cif files | `phase_ids` in the peakfile, pixel map `<dsname>_xmap.h5` |
 | fp3 / fp3b index | peakfile, pixel map | UBI, unit cell and indexing metrics in the pixel map, `indexing_options_<phase>.json` |
-| fp4 grains | peakfile, pixel map | `grain_id` in the peakfile, grains and misorientation in the pixel map, `.ctf`, TensorMap |
-| fp5 strain / stress | pixel map(s) | `<dsname>_xmap_strain.h5`, `<dsname>_tmap_strain.h5`, `.vtr` |
+| fp4 grains | peakfile, pixel map | `grain_id` in the peakfile, grains and misorientation in the pixel map |
+| fp5 strain / stress | pixel map(s) | `<dsname>_xmap_strain.h5`, `.vtr` |
 
 ### Peak files
 
@@ -104,7 +104,7 @@ Gives each pixel of a 2D grid the dominant phase among a list of crystal structu
 
 **Crystal structures.** `crystal_structure.CS` holds a phase loaded from a cif file. It is built on `diffpy.structure`, `Dans_Diffraction` and `orix`. Keep the cif files of all possible phases in one folder (`cif_dir`).
 
-**Pixel map.** `pixelmap.Pixelmap` (xmap) stores data on a fixed 2D grid: phase ids, grain ids, U, number of peaks, and so on. It also holds the crystal structure of each phase. The grid comes from the dty range and step. It is similar to ImageD11's `TensorMap`, with grain mapping and plotting added, and `xmap.to_tensor_map()` converts it to a TensorMap.
+**Pixel map.** `pixelmap.Pixelmap` (xmap) stores data on a fixed 2D grid: phase ids, grain ids, U, number of peaks, and so on. It also holds the crystal structure of each phase. The grid comes from the dty range and step. It is similar to ImageD11's `TensorMap`, with grain mapping and plotting added, and `xmap.to_tensor_map()` converts it to a TensorMap. The pixel map file is itself in TensorMap layout (`TensorMap_main`, `TensorMap_<phase>` groups), readable with `TensorMap.from_h5`, so no separate TensorMap file is saved.
 
 **Phase masks.** `find_strongest_bragg_peaks` simulates the powder pattern of each phase and keeps the `Nmax` strongest peaks, set by `Imin` and `prominence`. Each phase mask then selects the peaks within `tth_tol` of these 2θ positions. Masks can overlap. Check them on the 2θ-η plot and the d* histogram. If the predicted and observed rings do not match, the cif cell is often poorly fitted: index a small domain (fp3), write a cif with the refined cell, and reload it.
 
@@ -188,7 +188,6 @@ Each candidate UBI is then expanded to `flip.dot(ubi)` for every flip and scored
 
   Use a large hkl tolerance here, to get the average orientation of grains with intragranular spread. Returned statistics: `completeness`, `mean_drlv2`, and `angle deviation` (the rotation from the averaged UBI). Only labelled peaks are used, and `grain_id` is written back to the peakfile.
 - **Misorientation.** `calcKAM` gives the kernel average misorientation, computed per phase. Settings: `kernel size`; `threshold_deg`, which leaves out neighbours in other grains; `use_numba_acceleration`, which compares U matrices without crystal symmetry; and `mode`, mean or median. The per-phase maps are then merged into one `KAM` column. GROD is the misorientation from the mean grain orientation. Its axis is also returned in sample xyz, for slip-system analysis.
-- **Export.** `.ctf` for MTEX through the TensorMap, and the TensorMap itself.
 
 A DBSCAN alternative, clustering in orientation (+ position) space, is kept in `sandbox/fp4b_Grain_mapping_DBSCAN.ipynb`. It is better suited to 3D stacks or grain tracking. It is deprecated and needs updating to the current API.
 

@@ -100,7 +100,7 @@ from pf3dxrd import pixelmap, local_indexing
 - `phase_mapping`: phase map on the pixel grid (`PhaseMapper`)
 - `local_indexing`: pixel-by-pixel indexing and refinement, in parallel or as SLURM jobs
 - `refine_ubi`: UBI refinement from a selection of g-vectors (merging by hkl, intensity scores)
-- `pixelmap`: `Pixelmap`, data on a 2D pixel grid (orientation, strain, indexing metrics), with plots and export to TensorMap, ctf and hdf5
+- `pixelmap`: `Pixelmap`, data on a 2D pixel grid (orientation, strain, indexing metrics), with plots, export to TensorMap and hdf5 (file in TensorMap layout)
 - `orientation`: grain boundaries, misorientation, KAM, GROD
 - `grain_stress_fit`: strain and stress with `ImageD11.stress.EpsSigSolver`
 - `utils`: peakfile load / save with compact dtypes, Friedel pair reconstructions and other helpers
