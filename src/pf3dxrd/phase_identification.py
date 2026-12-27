@@ -772,10 +772,11 @@ class RingSelector:
     colors : list, optional
         One colour per phase (default: cs.color if set, else tab10).
     log : bool
-        Log scale for the histogram.
+        Log scale for the histogram y axis (default linear). Switch it with the
+        'log y' checkbox above the tabs, or set_log(True / False).
     """
 
-    def __init__(self, phases, ds, y, ds_tol=0.0013, nshow=40, colors=None, log=True):
+    def __init__(self, phases, ds, y, ds_tol=0.0013, nshow=40, colors=None, log=False):
         import ipywidgets as w
         import matplotlib.pyplot as plt
         self.phases, self.ds, self.y, self.ds_tol, self.log = list(phases), ds, y, ds_tol, log
@@ -811,7 +812,17 @@ class RingSelector:
         self.fig, self.ax = plt.subplots(figsize=(10, 4), layout='constrained')
         self._busy = False
         self.draw()
-        self.widget = w.VBox([self.tab])
+        self.logbox = w.Checkbox(value=bool(log), description='log y', indent=False)
+        self.logbox.observe(lambda change: self.set_log(change['new']), names='value')
+        self.widget = w.VBox([self.logbox, self.tab])
+
+    def set_log(self, log=True):
+        """Log (True) or linear (False) y axis for the histogram."""
+        self.log = bool(log)
+        if hasattr(self, 'logbox') and self.logbox.value != self.log:
+            self.logbox.value = self.log   # calls set_log again, which then only redraws
+            return
+        self.draw()
 
     def _make_cb(self, i, j):
         def cb(change):
